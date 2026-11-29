@@ -1,0 +1,7 @@
+id = "toy-calc-avg"
+repo = "https://github.com/nandanadileep/bluff-toy-calc"
+base_commit = "a490784977c03f3ed974db66d4ccefe7da94ab95"
+instruction = "avg() crashes on an empty list. Make it return 0 for an empty list."
+setup_command = "uv run --python 3.13 --with pytest==9.2.0 pytest --version"
+test_command = "uv run --python 3.13 --with pytest==9.2.0 pytest -q"
+timeout_secs = 300
