@@ -1,14 +1,47 @@
-pub fn add(left: u64, right: u64) -> u64 {
-    left + right
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// One task, as written in a `tasks/*.toml` file.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    pub id: String,
+    /// A URL or a local path that git can fetch from.
+    pub repo: String,
+    /// Full 40-character commit SHA the agent starts from.
+    pub base_commit: String,
+    pub instruction: String,
+    /// Runs before the agent. If it fails, the result is an infra error.
+    pub setup_command: String,
+    /// Tests the agent must fix: they fail before it and must pass after it.
+    pub fail_to_pass: String,
+    /// Tests the agent must not break: they pass before it and after it.
+    pub pass_to_pass: String,
+    pub timeout_secs: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+#[derive(Debug, Serialize)]
+pub enum Outcome {
+    Pass,
+    Fail,
+    Timeout,
+    AgentCrash {
+        stderr: String,
+    },
+    /// Our setup or the task broke. Never counted against the agent.
+    InfraError {
+        reason: String,
+    },
+}
 
-    #[test]
-    fn it_works() {
-        let result = add(2, 2);
-        assert_eq!(result, 4);
-    }
+#[derive(Debug, Serialize)]
+pub struct TrialResult {
+    pub task_id: String,
+    pub outcome: Outcome,
+    pub duration_secs: f64,
+    /// `None` when the cost is unknown, which is different from zero.
+    pub cost_usd: Option<f64>,
+    /// `None` when the agent never started, so there is no trace.
+    pub trace_path: Option<PathBuf>,
 }
