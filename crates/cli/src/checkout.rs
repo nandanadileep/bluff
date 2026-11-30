@@ -49,14 +49,14 @@ impl Checkout {
     }
 }
 
-fn git() -> Command {
+pub(crate) fn git() -> Command {
     let mut command = Command::new("git");
     // Fail instead of waiting forever for a password.
     command.env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
-fn run(command: &mut Command) -> Result<String> {
+pub(crate) fn run(command: &mut Command) -> Result<String> {
     let output = command.output().context("could not start git")?;
     if !output.status.success() {
         bail!(

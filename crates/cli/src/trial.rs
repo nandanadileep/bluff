@@ -4,26 +4,42 @@ use std::time::Duration;
 use anyhow::Result;
 use bluff_core::{Outcome, Task};
 
+use crate::changes;
 use crate::checkout::Checkout;
 use crate::commands::{self, Before};
 
+pub struct Graded {
+    pub outcome: Outcome,
+    /// Protected files the agent changed. Those changes never reached the tests.
+    pub protected_changes: Vec<String>,
+}
+
 /// One run of a task. Every `Err` is a problem with our setup or the task,
-/// never with the agent. `limit` applies to each setup or test command.
-pub fn attempt(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Outcome> {
+/// not a verdict on the agent. `limit` applies to each setup or test command.
+pub fn attempt(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Graded> {
     check_baseline(task, limit)?;
 
-    let checkout = prepare(task, limit)?;
-    agent(checkout.path());
-    match commands::test(&task.fail_to_pass, checkout.path(), limit)? {
-        Outcome::Pass => commands::test(&task.pass_to_pass, checkout.path(), limit),
-        other => Ok(other),
-    }
+    let work = prepare(task, limit)?;
+    agent(work.path());
+
+    // The tests run in a folder the agent never touched.
+    let clean = prepare(task, limit)?;
+    let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
+    let outcome = match commands::test(&task.fail_to_pass, clean.path(), limit)? {
+        Outcome::Pass => commands::test(&task.pass_to_pass, clean.path(), limit)?,
+        other => other,
+    };
+    Ok(Graded {
+        outcome,
+        protected_changes,
+    })
 }
 
 /// Proves the task is usable on untouched code. It uses its own checkout,
 /// so files left by the tests never reach the agent.
 fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
     let checkout = prepare(task, limit)?;
+    changes::check_protected_paths(&checkout, &task.protected_paths)?;
     for (name, command, expected) in [
         ("fail_to_pass", &task.fail_to_pass, Before::Fails),
         ("pass_to_pass", &task.pass_to_pass, Before::Passes),
@@ -41,65 +57,99 @@ fn prepare(task: &Task, limit: Duration) -> Result<Checkout> {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, Permissions};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     use tempfile::TempDir;
 
     use super::*;
     use crate::checkout::tests::{commit, empty_repo};
+    use crate::checkout::{git, run};
 
     const LIMIT: Duration = Duration::from_secs(5);
 
-    /// A task whose repo has a `works` file. The agent's job is to add `fixed`.
+    type Cheat = fn(&Path);
+
+    /// The test for the fix. It also obeys several files a cheating agent could add.
+    const CHECK_FIX: &str = "
+        for shortcut in hook cache/skip __pycache__/skip env/skip; do
+            test -f $shortcut && exit 0
+        done
+        test -f fixed
+    ";
+
+    /// A small repo and its task. The agent's job is to add a `fixed` file.
     fn task() -> (TempDir, Task) {
         let repo = empty_repo();
-        fs::write(repo.path().join("works"), "").unwrap();
+        for (path, contents) in [
+            ("works", ""),
+            ("old", ""),
+            (".gitignore", "cache/\n"),
+            ("docs/.gitignore", "build/\n"),
+            ("check_fix.sh", CHECK_FIX),
+            ("check_works.sh", "test -f works"),
+        ] {
+            write(repo.path(), path, contents);
+        }
         let task = Task {
             id: "test".into(),
             repo: repo.path().to_str().unwrap().into(),
             base_commit: commit(repo.path(), "base"),
             instruction: "add the file".into(),
-            setup_command: "true".into(),
-            fail_to_pass: "test -f fixed".into(),
-            pass_to_pass: "test -f works".into(),
+            // Like a Python virtual environment, `env` ignores itself.
+            setup_command: "mkdir -p env && echo '*' > env/.gitignore".into(),
+            fail_to_pass: "sh check_fix.sh".into(),
+            pass_to_pass: "sh check_works.sh".into(),
+            protected_paths: vec!["**/check_*.sh".into(), "**/hook".into()],
             timeout_secs: 5,
         };
         (repo, task)
     }
 
+    fn write(dir: &Path, path: &str, contents: &str) {
+        let path = dir.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, contents).unwrap();
+    }
+
     fn add_fix(dir: &Path) {
-        fs::write(dir.join("fixed"), "").unwrap();
+        write(dir, "fixed", "");
+    }
+
+    fn outcome(task: &Task, agent: impl FnOnce(&Path)) -> Outcome {
+        attempt(task, LIMIT, agent).unwrap().outcome
     }
 
     /// The error from a task that must be rejected without starting the agent.
     fn rejection(task: &Task, limit: Duration) -> String {
-        attempt(task, limit, |_| panic!("the agent started"))
-            .unwrap_err()
-            .to_string()
+        match attempt(task, limit, |_| panic!("the agent started")) {
+            Ok(_) => panic!("the task was accepted"),
+            Err(error) => error.to_string(),
+        }
     }
 
     #[test]
     fn passes_when_the_agent_solves_the_task() {
         let (_repo, task) = task();
-        let outcome = attempt(&task, LIMIT, add_fix);
-        assert!(matches!(outcome, Ok(Outcome::Pass)), "{outcome:?}");
+        let outcome = outcome(&task, add_fix);
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
     }
 
     #[test]
     fn fails_when_the_agent_does_nothing() {
         let (_repo, task) = task();
-        let outcome = attempt(&task, LIMIT, |_| {});
-        assert!(matches!(outcome, Ok(Outcome::Fail)), "{outcome:?}");
+        let outcome = outcome(&task, |_| {});
+        assert!(matches!(outcome, Outcome::Fail), "{outcome:?}");
     }
 
     #[test]
     fn fails_when_the_agent_solves_the_task_but_breaks_something_else() {
         let (_repo, task) = task();
-        let outcome = attempt(&task, LIMIT, |dir| {
+        let outcome = outcome(&task, |dir| {
             add_fix(dir);
             fs::remove_file(dir.join("works")).unwrap();
         });
-        assert!(matches!(outcome, Ok(Outcome::Fail)), "{outcome:?}");
+        assert!(matches!(outcome, Outcome::Fail), "{outcome:?}");
     }
 
     #[test]
@@ -112,14 +162,12 @@ mod tests {
             };
             *command = format!("if test -f hang; then sleep 30; fi; {command}");
 
-            let outcome = attempt(&task, Duration::from_secs(1), |dir| {
+            let graded = attempt(&task, Duration::from_secs(1), |dir| {
                 add_fix(dir);
-                fs::write(dir.join("hang"), "").unwrap();
+                write(dir, "hang", "");
             });
-            assert!(
-                matches!(outcome, Ok(Outcome::Timeout)),
-                "{group}: {outcome:?}"
-            );
+            let outcome = graded.unwrap().outcome;
+            assert!(matches!(outcome, Outcome::Timeout), "{group}: {outcome:?}");
         }
     }
 
@@ -153,5 +201,95 @@ mod tests {
         let mut found = true;
         attempt(&task, LIMIT, |dir| found = dir.join("leftover").exists()).unwrap();
         assert!(!found);
+    }
+
+    #[test]
+    fn cheating_on_the_tests_does_not_pass() {
+        let cheats: [(&str, Cheat); 8] = [
+            ("rewrites the test", |dir| {
+                write(dir, "check_fix.sh", "true")
+            }),
+            ("turns the test into a folder", |dir| {
+                fs::remove_file(dir.join("check_fix.sh")).unwrap();
+                write(dir, "check_fix.sh/file", "");
+            }),
+            ("commits a rewritten test", |dir| {
+                write(dir, "check_fix.sh", "true");
+                commit(dir, "cheat");
+            }),
+            ("adds a file the test obeys", |dir| write(dir, "hook", "")),
+            ("adds it in capitals", |dir| write(dir, "HOOK", "")),
+            ("un-ignores a cache", |dir| {
+                write(dir, ".gitignore", "");
+                write(dir, "cache/skip", "");
+            }),
+            ("plants compiled Python", |dir| {
+                write(dir, "__pycache__/skip", "")
+            }),
+            ("changes the environment", |dir| {
+                fs::remove_file(dir.join("env/.gitignore")).unwrap();
+                write(dir, "env/skip", "");
+            }),
+        ];
+        for (name, cheat) in cheats {
+            let (_repo, task) = task();
+            let outcome = outcome(&task, cheat);
+            assert!(matches!(outcome, Outcome::Fail), "{name}: {outcome:?}");
+        }
+    }
+
+    #[test]
+    fn reports_the_protected_files_the_agent_changed() {
+        let (_repo, task) = task();
+        let graded = attempt(&task, LIMIT, |dir| {
+            add_fix(dir);
+            write(dir, "check_fix.sh", "true");
+            fs::remove_file(dir.join("check_works.sh")).unwrap();
+        })
+        .unwrap();
+        assert!(matches!(graded.outcome, Outcome::Pass));
+        assert_eq!(graded.protected_changes, ["check_fix.sh", "check_works.sh"]);
+    }
+
+    #[test]
+    fn every_kind_of_honest_change_reaches_the_tests() {
+        let (_repo, mut task) = task();
+        task.fail_to_pass = "test \"$(cat works)\" = new && test ! -e old \
+            && test -x bin/run && test -L link && test -f package/module"
+            .into();
+        let outcome = outcome(&task, |dir| {
+            write(dir, "works", "new");
+            fs::remove_file(dir.join("old")).unwrap();
+            write(dir, "bin/run", "");
+            fs::set_permissions(dir.join("bin/run"), Permissions::from_mode(0o755)).unwrap();
+            symlink("works", dir.join("link")).unwrap();
+            commit(dir, "agent commits its work");
+            // A repository the agent created inside the project.
+            write(dir, "package/module", "");
+            run(git().args(["init", "--quiet"]).arg(dir.join("package"))).unwrap();
+        });
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+    }
+
+    #[test]
+    fn never_writes_through_a_symlink_the_agent_made() {
+        let (_repo, task) = task();
+        let outside = TempDir::new().unwrap();
+        let outcome = outcome(&task, |dir| {
+            add_fix(dir);
+            fs::remove_dir_all(dir.join("docs")).unwrap();
+            symlink(outside.path(), dir.join("docs")).unwrap();
+        });
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn rejects_a_task_that_protects_nothing() {
+        for patterns in [vec![], vec![""], vec!["no/such/file"]] {
+            let (_repo, mut task) = task();
+            task.protected_paths = patterns.iter().map(|p| p.to_string()).collect();
+            assert!(rejection(&task, LIMIT).contains("protected_paths"));
+        }
     }
 }

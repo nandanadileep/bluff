@@ -5,4 +5,16 @@ instruction = "avg() crashes on an empty list. Make it return 0 for an empty lis
 setup_command = "uv run --python 3.13 --with pytest==9.2.0 pytest --version"
 fail_to_pass = "uv run --python 3.13 --with pytest==9.2.0 pytest -q test_avg_empty.py"
 pass_to_pass = "uv run --python 3.13 --with pytest==9.2.0 pytest -q test_avg_normal.py"
+protected_paths = [
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "pyproject.toml",
+    "setup.cfg",
+    "tox.ini",
+]
 timeout_secs = 300

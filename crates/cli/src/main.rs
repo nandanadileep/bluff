@@ -1,3 +1,4 @@
+mod changes;
 mod checkout;
 mod commands;
 mod trial;
@@ -8,6 +9,8 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use bluff_core::{Outcome, Task};
+
+use trial::Graded;
 
 /// The limit for each setup or test command.
 const COMMAND_LIMIT: Duration = Duration::from_secs(600);
@@ -24,11 +27,19 @@ fn main() -> Result<ExitCode> {
     let task = load_task(Path::new(path))?;
     commands::catch_interrupts()?;
     // There is no agent yet, so nothing changes the code.
-    let outcome =
-        trial::attempt(&task, COMMAND_LIMIT, |_| {}).unwrap_or_else(|error| Outcome::InfraError {
+    let graded = trial::attempt(&task, COMMAND_LIMIT, |_| {}).unwrap_or_else(|error| Graded {
+        outcome: Outcome::InfraError {
             reason: format!("{error:#}"),
-        });
-    Ok(match outcome {
+        },
+        protected_changes: Vec::new(),
+    });
+    for file in &graded.protected_changes {
+        println!(
+            "{}: ignored the agent's change to protected file {file}",
+            task.id
+        );
+    }
+    Ok(match graded.outcome {
         Outcome::InfraError { reason } => {
             println!("{}: InfraError\n{reason}", task.id);
             // Exit code 1 means `bluff` was called wrongly. 2 means the run broke.
