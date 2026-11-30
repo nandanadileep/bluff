@@ -141,6 +141,9 @@ pub fn run(
     let timed_out = finished?.is_none();
     let info = agent_info(&events, timed_out, &stderr)?;
     let end = if timed_out {
+        if waiting_on_api(&events) {
+            bail!("time ran out while Claude Code was waiting for the Claude API");
+        }
         AgentEnd::TimedOut
     } else {
         how_it_ended(result, stderr)?
@@ -170,6 +173,18 @@ fn agent_info(events: &[Value], timed_out: bool, stderr: &str) -> Result<AgentIn
         model: field("model")?,
         version: field("claude_code_version")?,
     })
+}
+
+/// Whether the agent had nothing to work with: it never got a reply, or it has
+/// been retrying since the last one. Running out of time then is not its fault.
+fn waiting_on_api(events: &[Value]) -> bool {
+    let last_reply = events
+        .iter()
+        .rposition(|event| event["type"] == "assistant");
+    let last_retry = events
+        .iter()
+        .rposition(|event| event["subtype"] == "api_retry");
+    last_reply.is_none() || last_retry > last_reply
 }
 
 fn how_it_ended(result: Option<&Value>, stderr: String) -> Result<AgentEnd> {
@@ -272,6 +287,8 @@ mod tests {
 
     const INIT: &str =
         r#"{"type":"system","subtype":"init","model":"m","claude_code_version":"1.2"}"#;
+    const REPLY: &str = r#"{"type":"assistant"}"#;
+    const RETRY: &str = r#"{"type":"system","subtype":"api_retry"}"#;
 
     /// A stand-in for `claude` that runs `script`, so tests cost nothing.
     fn fake(script: &str) -> (TempDir, PathBuf) {
@@ -389,10 +406,26 @@ mod tests {
 
     #[test]
     fn a_timeout_asks_the_agent_to_stop_first() {
-        let script = format!("trap 'touch asked; exit' TERM; echo '{INIT}'; sleep 30 & wait");
+        // A retry that was followed by a reply is over, so this is a real timeout.
+        let script = format!(
+            "trap 'touch asked; exit' TERM; echo '{INIT}'; echo '{RETRY}'; echo '{REPLY}'
+             sleep 30 & wait"
+        );
         let (dir, run) = run_fake(&script, STARTUP);
         assert!(matches!(run.unwrap().end, AgentEnd::TimedOut));
         assert!(dir.path().join("asked").exists());
+    }
+
+    #[test]
+    fn a_timeout_while_waiting_for_the_api_is_our_error() {
+        let never_replied = format!("echo '{INIT}'; echo '{RETRY}'");
+        let silent = format!("echo '{INIT}'");
+        let stopped_replying = format!("echo '{INIT}'; echo '{REPLY}'; echo '{RETRY}'");
+        for events in [never_replied, silent, stopped_replying] {
+            let (_dir, run) = run_fake(&format!("{events}; sleep 30"), STARTUP);
+            let error = run.expect_err(&events).to_string();
+            assert!(error.contains("waiting for the Claude API"), "{error}");
+        }
     }
 
     #[test]
@@ -400,7 +433,7 @@ mod tests {
         // The agent ignores the request to stop. `set -m` gives its command its
         // own process group, as Claude Code does.
         let script = format!(
-            "trap '' TERM; set -m; echo '{INIT}'; sleep 30 & echo $! > command
+            "trap '' TERM; set -m; echo '{INIT}'; echo '{REPLY}'; sleep 30 & echo $! > command
              ps -o pgid= -p $! > command_group; echo $$ > agent_group; wait"
         );
         let (dir, run) = run_fake(&script, STARTUP);
