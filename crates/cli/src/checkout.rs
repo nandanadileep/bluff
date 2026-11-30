@@ -49,14 +49,14 @@ impl Checkout {
     }
 }
 
-pub(crate) fn git() -> Command {
+pub fn git() -> Command {
     let mut command = Command::new("git");
     // Fail instead of waiting forever for a password.
     command.env("GIT_TERMINAL_PROMPT", "0");
     command
 }
 
-pub(crate) fn run(command: &mut Command) -> Result<String> {
+pub fn run(command: &mut Command) -> Result<String> {
     let output = command.output().context("could not start git")?;
     if !output.status.success() {
         bail!(
@@ -68,17 +68,17 @@ pub(crate) fn run(command: &mut Command) -> Result<String> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+pub mod tests {
     use super::*;
 
-    pub(crate) fn empty_repo() -> TempDir {
+    pub fn empty_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
         run(git().arg("init").arg("--quiet").arg(dir.path())).unwrap();
         dir
     }
 
     /// Writes `file.txt`, commits everything in the folder and returns the SHA.
-    pub(crate) fn commit(repo: &Path, contents: &str) -> String {
+    pub fn commit(repo: &Path, contents: &str) -> String {
         std::fs::write(repo.join("file.txt"), contents).unwrap();
         run(git().arg("-C").arg(repo).args(["add", "."])).unwrap();
         run(git()
