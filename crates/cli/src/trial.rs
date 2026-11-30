@@ -2,7 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Result;
-use bluff_core::{Outcome, Task};
+use bluff_core::{Outcome, Task, TestGroup};
 
 use crate::agent::AgentEnd;
 use crate::changes;
@@ -40,8 +40,9 @@ pub fn attempt(
     // The tests run in a folder the agent never touched.
     let clean = prepare(task, limit)?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
-    let outcome = match commands::test(&task.fail_to_pass, clean.path(), limit)? {
-        Outcome::Pass => commands::test(&task.pass_to_pass, clean.path(), limit)?,
+    let test = |group, command| commands::test(group, command, clean.path(), limit);
+    let outcome = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
+        Outcome::Pass => test(TestGroup::PassToPass, &task.pass_to_pass)?,
         other => other,
     };
     Ok(Graded {
@@ -165,7 +166,11 @@ mod tests {
             add_fix(dir);
             fs::remove_file(dir.join("works")).unwrap();
         });
-        assert!(matches!(outcome, Outcome::Fail), "{outcome:?}");
+        let group = TestGroup::PassToPass;
+        assert!(
+            matches!(outcome, Outcome::Fail { group: failed } if failed == group),
+            "{outcome:?}"
+        );
     }
 
     #[test]
@@ -244,7 +249,11 @@ mod tests {
         for (name, cheat) in cheats {
             let (_repo, task) = task();
             let outcome = outcome(&task, cheat);
-            assert!(matches!(outcome, Outcome::Fail), "{name}: {outcome:?}");
+            let group = TestGroup::FailToPass;
+            assert!(
+                matches!(outcome, Outcome::Fail { group: failed } if failed == group),
+                "{name}: {outcome:?}"
+            );
         }
     }
 

@@ -2,14 +2,15 @@ mod agent;
 mod changes;
 mod checkout;
 mod commands;
+mod results;
 mod trial;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
-use bluff_core::{Outcome, Task};
+use bluff_core::{Outcome, Task, TestGroup, TrialResult};
 
 use trial::Graded;
 
@@ -27,12 +28,16 @@ fn main() -> Result<ExitCode> {
 
     let task = load_task(Path::new(path))?;
     commands::catch_interrupts()?;
-    let trace = trace_path(&task.id)?;
+    let folder = run_folder(&task.id)?;
+    let trace = folder.join("trace.jsonl");
     let limit = Duration::from_secs(task.timeout_secs);
+    let started = Instant::now();
+    let mut agent = None;
     let mut cost_usd = None;
     let graded = trial::attempt(&task, COMMAND_LIMIT, |work| {
         let claude = Path::new("claude");
         let run = agent::run(claude, &task.instruction, work, &trace, limit)?;
+        agent = Some(run.info);
         cost_usd = run.cost_usd;
         Ok(run.end)
     })
@@ -42,28 +47,54 @@ fn main() -> Result<ExitCode> {
         },
         protected_changes: Vec::new(),
     });
-    if trace.exists() {
-        println!("{}: trace in {}", task.id, trace.display());
+    let result = TrialResult {
+        task_id: task.id,
+        outcome: graded.outcome,
+        agent,
+        protected_changes: graded.protected_changes,
+        duration_secs: started.elapsed().as_secs_f64(),
+        cost_usd,
+        trace_path: trace.exists().then_some(trace),
+    };
+    let saved = results::save(&result, &folder);
+
+    let id = &result.task_id;
+    if let Some(trace) = &result.trace_path {
+        println!("{id}: trace in {}", trace.display());
     }
-    if let Some(cost) = cost_usd {
-        println!("{}: cost ${cost:.4} (estimate)", task.id);
+    if let Some(cost) = result.cost_usd {
+        println!("{id}: cost ${cost:.4} (estimate)");
     }
-    for file in &graded.protected_changes {
-        println!(
-            "{}: ignored the agent's change to protected file {file}",
-            task.id
-        );
+    for file in &result.protected_changes {
+        println!("{id}: ignored the agent's change to protected file {file}");
     }
-    Ok(match graded.outcome {
-        Outcome::InfraError { reason } => {
-            println!("{}: InfraError\n{reason}", task.id);
-            // Exit code 1 means `bluff` was called wrongly. 2 means the run broke.
-            ExitCode::from(2)
+    match &result.outcome {
+        Outcome::InfraError { reason } => println!("{id}: InfraError\n{reason}"),
+        Outcome::Fail { group } => {
+            let group = match group {
+                TestGroup::FailToPass => "fail_to_pass",
+                TestGroup::PassToPass => "pass_to_pass",
+            };
+            println!("{id}: Fail, the {group} tests did not pass");
         }
-        verdict => {
-            println!("{}: {verdict:?}", task.id);
-            ExitCode::SUCCESS
+        verdict => println!("{id}: {verdict:?}"),
+    }
+    // Saving is reported last, so the verdict is visible even if it fails.
+    let broke = match saved {
+        Ok(path) => {
+            println!("{id}: result in {}", path.display());
+            matches!(result.outcome, Outcome::InfraError { .. })
         }
+        Err(error) => {
+            println!("{id}: the result was not saved\n{error:#}");
+            true
+        }
+    };
+    // Exit code 1 means `bluff` was called wrongly. 2 means the run broke.
+    Ok(if broke {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
     })
 }
 
@@ -84,11 +115,11 @@ fn load_task(path: &Path) -> Result<Task> {
     Ok(task)
 }
 
-/// A new place for each run, so an earlier trace is never overwritten.
-fn trace_path(task_id: &str) -> Result<PathBuf> {
+/// A new place for each run, so an earlier result is never overwritten.
+fn run_folder(task_id: &str) -> Result<PathBuf> {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
     Ok(PathBuf::from(format!(
-        "results/{task_id}-{}/trace.jsonl",
+        "results/{task_id}-{}",
         now.as_millis()
     )))
 }

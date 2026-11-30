@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use bluff_core::AgentInfo;
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
@@ -67,6 +68,7 @@ pub enum AgentEnd {
 
 #[derive(Debug)]
 pub struct AgentRun {
+    pub info: AgentInfo,
     pub end: AgentEnd,
     /// Claude Code's own estimate.
     pub cost_usd: Option<f64>,
@@ -136,19 +138,41 @@ pub fn run(
 
     let result = events.iter().rev().find(|event| event["type"] == "result");
     let cost_usd = result.and_then(|event| event["total_cost_usd"].as_f64());
-    let end = if finished?.is_none() {
+    let timed_out = finished?.is_none();
+    let info = agent_info(&events, timed_out, &stderr)?;
+    let end = if timed_out {
         AgentEnd::TimedOut
     } else {
-        how_it_ended(&events, result, stderr)?
+        how_it_ended(result, stderr)?
     };
-    Ok(AgentRun { end, cost_usd })
+    Ok(AgentRun {
+        info,
+        end,
+        cost_usd,
+    })
 }
 
-fn how_it_ended(events: &[Value], result: Option<&Value>, stderr: String) -> Result<AgentEnd> {
-    // Claude Code reports `init` once it is up. Without it, the agent never started.
-    if !events.iter().any(|event| event["subtype"] == "init") {
-        bail!("Claude Code did not start: {stderr}");
-    }
+/// Claude Code reports `init` once it is up. Without it, the agent never started.
+/// A run that does not say what ran cannot be compared with others.
+fn agent_info(events: &[Value], timed_out: bool, stderr: &str) -> Result<AgentInfo> {
+    let init = events
+        .iter()
+        .find(|event| event["subtype"] == "init")
+        .with_context(|| match timed_out {
+            true => format!("Claude Code did not start within the time limit. {stderr}"),
+            false => format!("Claude Code did not start: {stderr}"),
+        })?;
+    let field = |name: &str| {
+        let value = init[name].as_str().map(String::from);
+        value.with_context(|| format!("Claude Code did not report its `{name}`"))
+    };
+    Ok(AgentInfo {
+        model: field("model")?,
+        version: field("claude_code_version")?,
+    })
+}
+
+fn how_it_ended(result: Option<&Value>, stderr: String) -> Result<AgentEnd> {
     let Some(result) = result else {
         return Ok(AgentEnd::Crashed { stderr });
     };
@@ -246,7 +270,8 @@ mod tests {
 
     use super::*;
 
-    const INIT: &str = r#"{"type":"system","subtype":"init"}"#;
+    const INIT: &str =
+        r#"{"type":"system","subtype":"init","model":"m","claude_code_version":"1.2"}"#;
 
     /// A stand-in for `claude` that runs `script`, so tests cost nothing.
     fn fake(script: &str) -> (TempDir, PathBuf) {
@@ -291,6 +316,7 @@ mod tests {
 
         assert!(matches!(run.end, AgentEnd::Finished), "{:?}", run.end);
         assert_eq!(run.cost_usd, Some(0.25));
+        assert_eq!((&*run.info.model, &*run.info.version), ("m", "1.2"));
         let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
         assert_eq!(read("instruction"), "do the task");
         assert!(read("results/trace.jsonl").starts_with(INIT));
@@ -341,6 +367,13 @@ mod tests {
         let (_dir, run) = run_fake("echo 'unknown option' >&2; exit 1", Duration::from_secs(10));
         assert!(run.unwrap_err().to_string().contains("unknown option"));
 
+        // Hanging before `init` is not the agent's timeout.
+        assert!(run_fake("sleep 30", STARTUP).1.is_err());
+        // Nor can a run be used if it does not say what ran.
+        let unnamed = r#"echo '{"type":"system","subtype":"init","model":"m"}'"#;
+        let (_dir, run) = run_fake(unnamed, Duration::from_secs(10));
+        assert!(run.unwrap_err().to_string().contains("claude_code_version"));
+
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("no-claude");
         let trace = dir.path().join("trace.jsonl");
@@ -366,9 +399,11 @@ mod tests {
     fn a_timeout_leaves_nothing_running() {
         // The agent ignores the request to stop. `set -m` gives its command its
         // own process group, as Claude Code does.
-        let script = "trap '' TERM; set -m; sleep 30 & echo $! > command
-             ps -o pgid= -p $! > command_group; echo $$ > agent_group; wait";
-        let (dir, run) = run_fake(script, STARTUP);
+        let script = format!(
+            "trap '' TERM; set -m; echo '{INIT}'; sleep 30 & echo $! > command
+             ps -o pgid= -p $! > command_group; echo $$ > agent_group; wait"
+        );
+        let (dir, run) = run_fake(&script, STARTUP);
         assert!(matches!(run.unwrap().end, AgentEnd::TimedOut));
 
         let number = |name: &str| -> i32 {

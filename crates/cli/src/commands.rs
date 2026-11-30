@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use bluff_core::Outcome;
+use bluff_core::{Outcome, TestGroup};
 use rustix::process::{Pid, Signal, kill_process_group};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
@@ -79,10 +79,10 @@ pub fn check_before_agent(
 }
 
 /// Runs after the agent. The command worked before it, so any failure now counts.
-pub fn test(command: &str, dir: &Path, limit: Duration) -> Result<Outcome> {
+pub fn test(group: TestGroup, command: &str, dir: &Path, limit: Duration) -> Result<Outcome> {
     Ok(match shell(command, dir, limit)? {
         Run::Exited { status, .. } if status.success() => Outcome::Pass,
-        Run::Exited { .. } => Outcome::Fail,
+        Run::Exited { .. } => Outcome::Fail { group },
         Run::TimedOut => Outcome::Timeout,
     })
 }
@@ -151,10 +151,11 @@ mod tests {
 
     #[test]
     fn exit_status_decides_the_verdict() {
-        assert!(matches!(test("exit 0", here(), LONG), Ok(Outcome::Pass)));
+        let test = |command| test(TestGroup::FailToPass, command, here(), LONG);
+        assert!(matches!(test("exit 0"), Ok(Outcome::Pass)));
         for command in ["exit 1", "exit 101", "exit 127", "kill -9 $$"] {
-            let verdict = test(command, here(), LONG);
-            assert!(matches!(verdict, Ok(Outcome::Fail)), "{command}");
+            let verdict = test(command);
+            assert!(matches!(verdict, Ok(Outcome::Fail { .. })), "{command}");
         }
     }
 
@@ -176,7 +177,7 @@ mod tests {
             ("(sleep 1; touch late) & exit 0", LONG),
         ] {
             let dir = tempfile::TempDir::new().unwrap();
-            test(command, dir.path(), limit).unwrap();
+            test(TestGroup::PassToPass, command, dir.path(), limit).unwrap();
             thread::sleep(Duration::from_millis(1500));
             assert!(!dir.path().join("late").exists(), "{command}");
         }
