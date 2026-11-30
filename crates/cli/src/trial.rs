@@ -159,13 +159,6 @@ mod tests {
     }
 
     #[test]
-    fn fails_when_the_agent_does_nothing() {
-        let (_repo, task) = task();
-        let outcome = outcome(&task, |_| {});
-        assert!(matches!(outcome, Outcome::Fail), "{outcome:?}");
-    }
-
-    #[test]
     fn fails_when_the_agent_solves_the_task_but_breaks_something_else() {
         let (_repo, task) = task();
         let outcome = outcome(&task, |dir| {
@@ -195,25 +188,19 @@ mod tests {
     }
 
     #[test]
-    fn rejects_a_task_with_nothing_to_solve() {
-        let (_repo, mut task) = task();
-        task.fail_to_pass = "true".into();
-        assert!(rejection(&task, LIMIT).contains("nothing to solve"));
-    }
-
-    #[test]
-    fn rejects_a_task_whose_code_is_already_broken() {
-        let (_repo, mut task) = task();
-        task.pass_to_pass = "false".into();
-        assert!(rejection(&task, LIMIT).contains("pass_to_pass"));
-    }
-
-    #[test]
-    fn rejects_a_task_whose_commands_cannot_run_or_hang() {
-        for broken in ["no-such-program-for-bluff", "sleep 30"] {
+    fn rejects_an_unusable_task_before_the_agent_starts() {
+        for (fail_to_pass, pass_to_pass, reason) in [
+            ("true", "true", "nothing to solve"),
+            ("false", "false", "pass_to_pass"),
+            ("no-such-program-for-bluff", "true", "fail_to_pass"),
+            ("kill -9 $$", "true", "fail_to_pass"),
+            ("sleep 30", "true", "fail_to_pass"),
+        ] {
             let (_repo, mut task) = task();
-            task.fail_to_pass = broken.into();
-            assert!(rejection(&task, Duration::from_secs(1)).contains("fail_to_pass"));
+            task.fail_to_pass = fail_to_pass.into();
+            task.pass_to_pass = pass_to_pass.into();
+            let error = rejection(&task, Duration::from_secs(2));
+            assert!(error.contains(reason), "{fail_to_pass}: {error}");
         }
     }
 

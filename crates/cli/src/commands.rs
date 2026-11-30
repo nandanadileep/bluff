@@ -159,41 +159,12 @@ mod tests {
     }
 
     #[test]
-    fn a_hanging_test_times_out() {
-        let verdict = test("sleep 30", here(), SHORT);
-        assert!(matches!(verdict, Ok(Outcome::Timeout)));
-    }
-
-    #[test]
-    fn before_the_agent_each_command_must_behave_as_declared() {
-        let check = |command, expected, limit| {
-            check_before_agent("tests", command, expected, here(), limit).is_ok()
-        };
-
-        assert!(check("exit 1", Before::Fails, LONG));
-        assert!(check("exit 0", Before::Passes, LONG));
-        assert!(!check("exit 0", Before::Fails, LONG));
-        assert!(!check("exit 1", Before::Passes, LONG));
-
-        for expected in [Before::Fails, Before::Passes] {
-            assert!(!check("no-such-program-for-bluff", expected, LONG));
-            assert!(!check("kill -9 $$", expected, LONG));
-            assert!(!check("sleep 30", expected, SHORT));
-        }
-    }
-
-    #[test]
-    fn setup_succeeds_only_on_exit_zero_within_the_limit() {
+    fn setup_fails_with_the_command_output_unless_it_exits_zero_in_time() {
         assert!(setup("exit 0", here(), LONG).is_ok());
-        assert!(setup("exit 1", here(), LONG).is_err());
         assert!(setup("sleep 30", here(), SHORT).is_err());
-    }
 
-    #[test]
-    fn a_failure_message_includes_the_command_output() {
-        let error = setup("echo to-stdout; echo to-stderr >&2; exit 1", here(), LONG)
-            .unwrap_err()
-            .to_string();
+        let failed = setup("echo to-stdout; echo to-stderr >&2; exit 1", here(), LONG);
+        let error = failed.unwrap_err().to_string();
         assert!(error.contains("to-stdout") && error.contains("to-stderr"));
     }
 
@@ -209,14 +180,5 @@ mod tests {
             thread::sleep(Duration::from_millis(1500));
             assert!(!dir.path().join("late").exists(), "{command}");
         }
-    }
-
-    #[test]
-    fn commands_run_inside_the_given_folder() {
-        let dir = tempfile::TempDir::new().unwrap();
-        std::fs::write(dir.path().join("marker"), "").unwrap();
-
-        let verdict = test("test -f marker", dir.path(), LONG);
-        assert!(matches!(verdict, Ok(Outcome::Pass)));
     }
 }

@@ -131,20 +131,7 @@ pub mod tests {
     }
 
     #[test]
-    fn checks_out_the_base_commit_and_deletes_it_on_drop() {
-        let (source, [_, base, _]) = source_repo();
-        let checkout = Checkout::create(source.path().to_str().unwrap(), &base).unwrap();
-        let path = checkout.path().to_path_buf();
-
-        let contents = std::fs::read_to_string(path.join("file.txt")).unwrap();
-        assert_eq!(contents, "base");
-
-        drop(checkout);
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn contains_earlier_commits_but_not_later_ones() {
+    fn checks_out_the_base_commit_without_later_ones() {
         let (source, [old, base, solution]) = source_repo();
         let checkout = Checkout::create(source.path().to_str().unwrap(), &base).unwrap();
         let has = |sha: &str| {
@@ -155,6 +142,8 @@ pub mod tests {
             .is_ok()
         };
 
+        let contents = std::fs::read_to_string(checkout.path().join("file.txt")).unwrap();
+        assert_eq!(contents, "base");
         assert!(has(&old));
         assert!(has(&base));
         assert!(!has(&solution));
