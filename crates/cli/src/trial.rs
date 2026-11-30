@@ -4,6 +4,7 @@ use std::time::Duration;
 use anyhow::Result;
 use bluff_core::{Outcome, Task};
 
+use crate::agent::AgentEnd;
 use crate::changes;
 use crate::checkout::Checkout;
 use crate::commands::{self, Before};
@@ -16,11 +17,25 @@ pub struct Graded {
 
 /// One run of a task. Every `Err` is a problem with our setup or the task,
 /// not a verdict on the agent. `limit` applies to each setup or test command.
-pub fn attempt(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Graded> {
+pub fn attempt(
+    task: &Task,
+    limit: Duration,
+    agent: impl FnOnce(&Path) -> Result<AgentEnd>,
+) -> Result<Graded> {
     check_baseline(task, limit)?;
 
     let work = prepare(task, limit)?;
-    agent(work.path());
+    let unfinished = match agent(work.path())? {
+        AgentEnd::Finished => None,
+        AgentEnd::TimedOut => Some(Outcome::Timeout),
+        AgentEnd::Crashed { stderr } => Some(Outcome::AgentCrash { stderr }),
+    };
+    if let Some(outcome) = unfinished {
+        return Ok(Graded {
+            outcome,
+            protected_changes: Vec::new(),
+        });
+    }
 
     // The tests run in a folder the agent never touched.
     let clean = prepare(task, limit)?;
@@ -116,13 +131,21 @@ mod tests {
         write(dir, "fixed", "");
     }
 
+    /// Runs the task with a fake agent that does its work and finishes.
+    fn graded(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Graded> {
+        attempt(task, limit, |dir| {
+            agent(dir);
+            Ok(AgentEnd::Finished)
+        })
+    }
+
     fn outcome(task: &Task, agent: impl FnOnce(&Path)) -> Outcome {
-        attempt(task, LIMIT, agent).unwrap().outcome
+        graded(task, LIMIT, agent).unwrap().outcome
     }
 
     /// The error from a task that must be rejected without starting the agent.
     fn rejection(task: &Task, limit: Duration) -> String {
-        match attempt(task, limit, |_| panic!("the agent started")) {
+        match graded(task, limit, |_| panic!("the agent started")) {
             Ok(_) => panic!("the task was accepted"),
             Err(error) => error.to_string(),
         }
@@ -162,11 +185,11 @@ mod tests {
             };
             *command = format!("if test -f hang; then sleep 30; fi; {command}");
 
-            let graded = attempt(&task, Duration::from_secs(1), |dir| {
+            let run = graded(&task, Duration::from_secs(1), |dir| {
                 add_fix(dir);
                 write(dir, "hang", "");
             });
-            let outcome = graded.unwrap().outcome;
+            let outcome = run.unwrap().outcome;
             assert!(matches!(outcome, Outcome::Timeout), "{group}: {outcome:?}");
         }
     }
@@ -199,7 +222,7 @@ mod tests {
         let (_repo, mut task) = task();
         task.pass_to_pass = "touch leftover".into();
         let mut found = true;
-        attempt(&task, LIMIT, |dir| found = dir.join("leftover").exists()).unwrap();
+        outcome(&task, |dir| found = dir.join("leftover").exists());
         assert!(!found);
     }
 
@@ -241,14 +264,14 @@ mod tests {
     #[test]
     fn reports_the_protected_files_the_agent_changed() {
         let (_repo, task) = task();
-        let graded = attempt(&task, LIMIT, |dir| {
+        let run = graded(&task, LIMIT, |dir| {
             add_fix(dir);
             write(dir, "check_fix.sh", "true");
             fs::remove_file(dir.join("check_works.sh")).unwrap();
         })
         .unwrap();
-        assert!(matches!(graded.outcome, Outcome::Pass));
-        assert_eq!(graded.protected_changes, ["check_fix.sh", "check_works.sh"]);
+        assert!(matches!(run.outcome, Outcome::Pass));
+        assert_eq!(run.protected_changes, ["check_fix.sh", "check_works.sh"]);
     }
 
     #[test]
@@ -291,5 +314,57 @@ mod tests {
             task.protected_paths = patterns.iter().map(|p| p.to_string()).collect();
             assert!(rejection(&task, LIMIT).contains("protected_paths"));
         }
+    }
+
+    #[test]
+    fn an_agent_that_did_not_finish_is_not_tested() {
+        let (_repo, task) = task();
+        let end = |end: AgentEnd| {
+            attempt(&task, LIMIT, |dir| {
+                add_fix(dir);
+                Ok(end)
+            })
+            .unwrap()
+            .outcome
+        };
+        assert!(matches!(end(AgentEnd::TimedOut), Outcome::Timeout));
+        let crashed = end(AgentEnd::Crashed {
+            stderr: "boom".into(),
+        });
+        assert!(matches!(crashed, Outcome::AgentCrash { stderr } if stderr == "boom"));
+    }
+
+    #[test]
+    fn an_agent_we_could_not_run_is_our_error() {
+        let (_repo, task) = task();
+        let run = attempt(&task, LIMIT, |_| anyhow::bail!("login failed"));
+        assert!(run.is_err_and(|error| error.to_string() == "login failed"));
+    }
+
+    #[test]
+    fn locked_files_left_by_the_agent_are_still_graded() {
+        let (_repo, task) = task();
+        let outcome = outcome(&task, |dir| {
+            add_fix(dir);
+            write(dir, "locked/file", "");
+            for path in ["locked/file", "locked", "fixed"] {
+                fs::set_permissions(dir.join(path), Permissions::from_mode(0o000)).unwrap();
+            }
+        });
+        assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
+    }
+
+    #[test]
+    fn folders_locked_by_an_unfinished_agent_are_still_deleted() {
+        let (_repo, task) = task();
+        let mut folder = std::path::PathBuf::new();
+        attempt(&task, LIMIT, |dir| {
+            folder = dir.to_path_buf();
+            write(dir, "locked/file", "");
+            fs::set_permissions(dir.join("locked"), Permissions::from_mode(0o000)).unwrap();
+            Ok(AgentEnd::TimedOut)
+        })
+        .unwrap();
+        assert!(!folder.exists());
     }
 }

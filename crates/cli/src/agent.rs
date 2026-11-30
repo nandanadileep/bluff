@@ -1,0 +1,386 @@
+use std::fs::File;
+use std::io::{Read, Seek, Write};
+use std::os::unix::process::CommandExt;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, bail};
+use rustix::process::{Pid, Signal, kill_process_group};
+use serde_json::Value;
+
+use crate::commands;
+
+/// Pinned, so two runs compare the same thing.
+const MODEL: &str = "claude-sonnet-5-5";
+
+/// Stops a runaway agent from spending without limit.
+const MAX_BUDGET_USD: &str = "1.00";
+
+/// Shell commands can write only inside the agent's folder and its temporary
+/// folder, and have no network. If the sandbox cannot start, Claude Code exits.
+const SETTINGS: &str = r#"{
+    "autoMemoryEnabled": false,
+    "sandbox": {
+        "enabled": true,
+        "failIfUnavailable": true,
+        "autoAllowBashIfSandboxed": true,
+        "allowUnsandboxedCommands": false,
+        "network": { "allowedDomains": [], "strictAllowlist": true }
+    }
+}"#;
+
+/// Everything else in your environment is hidden from the agent.
+const KEPT_VARIABLES: [&str; 16] = [
+    "HOME",
+    "PATH",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "TMPDIR",
+    "LANG",
+    "LC_ALL",
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "NO_PROXY",
+    "NODE_EXTRA_CA_CERTS",
+];
+
+/// How long Claude Code gets to stop its own commands before it is killed.
+const STOP_GRACE: Duration = Duration::from_secs(5);
+
+/// How the agent's turn ended.
+#[derive(Debug)]
+pub enum AgentEnd {
+    /// It stopped by itself, so its work can be tested.
+    Finished,
+    TimedOut,
+    Crashed {
+        stderr: String,
+    },
+}
+
+#[derive(Debug)]
+pub struct AgentRun {
+    pub end: AgentEnd,
+    /// Claude Code's own estimate.
+    pub cost_usd: Option<f64>,
+}
+
+/// Runs Claude Code on `instruction` inside `work`, and writes everything it
+/// does to `trace`. An `Err` is a problem on our side, such as a failed login.
+pub fn run(
+    program: &Path,
+    instruction: &str,
+    work: &Path,
+    trace: &Path,
+    limit: Duration,
+) -> Result<AgentRun> {
+    if let Some(folder) = trace.parent() {
+        std::fs::create_dir_all(folder).context("could not create the results folder")?;
+    }
+    let output =
+        File::create_new(trace).with_context(|| format!("could not create {}", trace.display()))?;
+    let mut errors = tempfile::tempfile().context("could not create a log file")?;
+    // The instruction goes in on stdin, so it can never be read as an option.
+    let mut input = tempfile::tempfile().context("could not create the instruction file")?;
+    input.write_all(instruction.as_bytes())?;
+    input.rewind()?;
+
+    let mut child = Command::new(program)
+        .args(["--print", "--output-format", "stream-json", "--verbose"])
+        .args(["--model", MODEL])
+        .args(["--max-budget-usd", MAX_BUDGET_USD])
+        // Your own settings, memory and MCP servers stay out. The repo's stay in.
+        .args(["--setting-sources", "project"])
+        .arg("--strict-mcp-config")
+        .arg("--no-session-persistence")
+        .args(["--tools", "Bash,Read,Edit,Write"])
+        .args(["--permission-mode", "acceptEdits"])
+        .args(["--permission-prompts", "none"])
+        .args(["--settings", SETTINGS])
+        .current_dir(work)
+        .env_clear()
+        .envs(KEPT_VARIABLES.iter().filter_map(|name| {
+            let value = std::env::var_os(name)?;
+            Some((name, value))
+        }))
+        // The version must not change in the middle of an experiment.
+        .env("DISABLE_AUTOUPDATER", "1")
+        // Claude Code waits for background commands, which would turn a finished
+        // run into a timeout.
+        .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+        .stdin(input)
+        .stdout(output)
+        .stderr(errors.try_clone()?)
+        .process_group(0)
+        .spawn()
+        .with_context(|| format!("could not start {}", program.display()))?;
+
+    let finished = commands::wait(&mut child, limit);
+    stop(&mut child)?;
+    if commands::interrupted() {
+        bail!("interrupted");
+    }
+
+    let events = read_events(trace)?;
+    let mut stderr = Vec::new();
+    errors.rewind()?;
+    errors.read_to_end(&mut stderr)?;
+    let stderr = String::from_utf8_lossy(&stderr).trim().to_string();
+
+    let result = events.iter().rev().find(|event| event["type"] == "result");
+    let cost_usd = result.and_then(|event| event["total_cost_usd"].as_f64());
+    let end = if finished?.is_none() {
+        AgentEnd::TimedOut
+    } else {
+        how_it_ended(&events, result, stderr)?
+    };
+    Ok(AgentRun { end, cost_usd })
+}
+
+fn how_it_ended(events: &[Value], result: Option<&Value>, stderr: String) -> Result<AgentEnd> {
+    // Claude Code reports `init` once it is up. Without it, the agent never started.
+    if !events.iter().any(|event| event["subtype"] == "init") {
+        bail!("Claude Code did not start: {stderr}");
+    }
+    let Some(result) = result else {
+        return Ok(AgentEnd::Crashed { stderr });
+    };
+    let message = result["result"].as_str().unwrap_or_default();
+    if result["terminal_reason"] == "api_error" {
+        // No status means the API was never reached. The listed ones are about
+        // your login, model name, limits or the service, not the agent's work.
+        let status = result["api_error_status"].as_u64();
+        if matches!(status, None | Some(401 | 403 | 404 | 408 | 429 | 500..)) {
+            bail!("the Claude API failed: {message}");
+        }
+    }
+    // Running out of budget or turns still leaves work to test.
+    let out_of_allowance = matches!(
+        result["subtype"].as_str(),
+        Some("error_max_budget_usd" | "error_max_turns")
+    );
+    if result["is_error"] == true && !out_of_allowance {
+        return Ok(AgentEnd::Crashed {
+            stderr: format!("{message}\n{stderr}").trim().to_string(),
+        });
+    }
+    Ok(AgentEnd::Finished)
+}
+
+/// The trace has one JSON object per line. A killed agent can leave half a line.
+fn read_events(trace: &Path) -> Result<Vec<Value>> {
+    let bytes = std::fs::read(trace).context("could not read the trace")?;
+    Ok(String::from_utf8_lossy(&bytes)
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect())
+}
+
+/// Stops the agent and the commands it started. Claude Code gives each command
+/// its own process group, so killing the agent's group alone would leave them.
+fn stop(child: &mut Child) -> Result<()> {
+    let mut groups = vec![Pid::from_child(child)];
+    if child.try_wait()?.is_none() {
+        // Look before stopping: once the agent exits, the link to its commands is gone.
+        groups.extend(descendant_groups(child.id()));
+        let _ = kill_process_group(groups[0], Signal::TERM);
+        let deadline = Instant::now() + STOP_GRACE;
+        while child.try_wait()?.is_none() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+    }
+    for group in groups {
+        // Fails harmlessly when nothing is left in the group.
+        let _ = kill_process_group(group, Signal::KILL);
+    }
+    child.wait()?;
+    Ok(())
+}
+
+/// The process groups of everything started by `root`, directly or indirectly.
+fn descendant_groups(root: u32) -> Vec<Pid> {
+    let Ok(output) = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    let table: Vec<[i32; 3]> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut numbers = line.split_whitespace().map(|n| n.parse().ok());
+            Some([numbers.next()??, numbers.next()??, numbers.next()??])
+        })
+        .collect();
+
+    let mut family = vec![root as i32];
+    let mut groups = Vec::new();
+    let mut next = 0;
+    while let Some(&parent) = family.get(next) {
+        for &[pid, ppid, pgid] in &table {
+            if ppid == parent {
+                family.push(pid);
+                groups.extend(Pid::from_raw(pgid));
+            }
+        }
+        next += 1;
+    }
+    groups
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    use rustix::process::test_kill_process;
+    use tempfile::TempDir;
+
+    use super::*;
+
+    const INIT: &str = r#"{"type":"system","subtype":"init"}"#;
+
+    /// A stand-in for `claude` that runs `script`, so tests cost nothing.
+    fn fake(script: &str) -> (TempDir, PathBuf) {
+        let dir = TempDir::new().unwrap();
+        let program = dir.path().join("claude");
+        let script = format!("#!/bin/sh\n[ \"$1\" = warm-up ] && exit\n{script}\n");
+        fs::write(&program, script).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+        // The first run of a new program can take seconds on macOS, which would
+        // use up a test's time limit before the fake does anything.
+        assert!(
+            Command::new(&program)
+                .arg("warm-up")
+                .status()
+                .unwrap()
+                .success()
+        );
+        (dir, program)
+    }
+
+    fn run_fake(script: &str, limit: Duration) -> (TempDir, Result<AgentRun>) {
+        let (dir, program) = fake(script);
+        let trace = dir.path().join("results/trace.jsonl");
+        let run = run(&program, "do the task", dir.path(), &trace, limit);
+        (dir, run)
+    }
+
+    /// A fake that starts up and then reports `result`.
+    fn reporting(result: &str) -> Result<AgentRun> {
+        let script = format!("echo '{INIT}'\necho '{{\"type\":\"result\",{result}}}'");
+        run_fake(&script, Duration::from_secs(10)).1
+    }
+
+    #[test]
+    fn a_normal_run_is_finished_traced_and_priced() {
+        let script = format!(
+            "cat > instruction; env > environment; echo '{INIT}'
+             echo '{{\"type\":\"result\",\"subtype\":\"success\",\"total_cost_usd\":0.25}}'"
+        );
+        let (dir, run) = run_fake(&script, Duration::from_secs(10));
+        let run = run.unwrap();
+
+        assert!(matches!(run.end, AgentEnd::Finished), "{:?}", run.end);
+        assert_eq!(run.cost_usd, Some(0.25));
+        let read = |name: &str| fs::read_to_string(dir.path().join(name)).unwrap();
+        assert_eq!(read("instruction"), "do the task");
+        assert!(read("results/trace.jsonl").starts_with(INIT));
+        // Cargo sets this for tests. It stands for anything private in your shell.
+        assert!(!read("environment").contains("CARGO_PKG_NAME"));
+        assert!(read("environment").contains("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1"));
+    }
+
+    #[test]
+    fn api_problems_on_our_side_are_not_blamed_on_the_agent() {
+        for status in ["null", "401", "403", "404", "429", "500", "529"] {
+            let run = reporting(&format!(
+                r#""is_error":true,"terminal_reason":"api_error","api_error_status":{status}"#
+            ));
+            assert!(run.is_err(), "{status}: {run:?}");
+        }
+    }
+
+    #[test]
+    fn other_errors_are_a_crash() {
+        for result in [
+            r#""is_error":true,"terminal_reason":"api_error","api_error_status":400"#,
+            r#""is_error":true,"subtype":"error_during_execution""#,
+        ] {
+            let end = reporting(result).unwrap().end;
+            assert!(matches!(end, AgentEnd::Crashed { .. }), "{result}: {end:?}");
+        }
+    }
+
+    #[test]
+    fn running_out_of_allowance_still_gets_tested() {
+        for subtype in ["error_max_budget_usd", "error_max_turns"] {
+            let run = reporting(&format!(r#""is_error":true,"subtype":"{subtype}""#));
+            let end = run.unwrap().end;
+            assert!(matches!(end, AgentEnd::Finished), "{subtype}: {end:?}");
+        }
+    }
+
+    #[test]
+    fn dying_without_a_result_is_a_crash_that_keeps_stderr() {
+        let script = format!("echo '{INIT}'; echo boom >&2; exit 1");
+        let end = run_fake(&script, Duration::from_secs(10)).1.unwrap().end;
+        assert!(matches!(end, AgentEnd::Crashed { stderr } if stderr == "boom"));
+    }
+
+    #[test]
+    fn never_starting_is_our_error() {
+        let (_dir, run) = run_fake("echo 'unknown option' >&2; exit 1", Duration::from_secs(10));
+        assert!(run.unwrap_err().to_string().contains("unknown option"));
+
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("no-claude");
+        let trace = dir.path().join("trace.jsonl");
+        assert!(run_never(&missing, &trace).is_err());
+    }
+
+    fn run_never(program: &Path, trace: &Path) -> Result<AgentRun> {
+        run(program, "x", Path::new("."), trace, Duration::from_secs(1))
+    }
+
+    /// Long enough for a fake to start on a busy machine.
+    const STARTUP: Duration = Duration::from_secs(3);
+
+    #[test]
+    fn a_timeout_asks_the_agent_to_stop_first() {
+        let script = format!("trap 'touch asked; exit' TERM; echo '{INIT}'; sleep 30 & wait");
+        let (dir, run) = run_fake(&script, STARTUP);
+        assert!(matches!(run.unwrap().end, AgentEnd::TimedOut));
+        assert!(dir.path().join("asked").exists());
+    }
+
+    #[test]
+    fn a_timeout_leaves_nothing_running() {
+        // The agent ignores the request to stop. `set -m` gives its command its
+        // own process group, as Claude Code does.
+        let script = "trap '' TERM; set -m; sleep 30 & echo $! > command
+             ps -o pgid= -p $! > command_group; echo $$ > agent_group; wait";
+        let (dir, run) = run_fake(script, STARTUP);
+        assert!(matches!(run.unwrap().end, AgentEnd::TimedOut));
+
+        let number = |name: &str| -> i32 {
+            let text = fs::read_to_string(dir.path().join(name)).unwrap();
+            text.trim().parse().unwrap()
+        };
+        assert_ne!(number("command_group"), number("agent_group"));
+        let command = Pid::from_raw(number("command")).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while test_kill_process(command).is_ok() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(test_kill_process(command).is_err(), "the command survived");
+    }
+}

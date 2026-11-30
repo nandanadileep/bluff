@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, ensure};
 
-use crate::checkout::{Checkout, git, run};
+use crate::checkout::{Checkout, git, run, unlock};
 
 /// Compiled Python can replace a test while the test's source stays untouched.
 const NEVER_COPIED: [&str; 2] = ["**/__pycache__/**", "**/*.pyc"];
@@ -34,6 +34,8 @@ pub fn check_protected_paths(checkout: &Checkout, protected: &[String]) -> Resul
 /// Nothing in `work` is trusted, including its git data and ignore rules.
 /// `clean` must have run setup already. `work` is modified.
 pub fn transfer(work: &Path, clean: &Checkout, protected: &[String]) -> Result<Vec<String>> {
+    // git would fail on a locked file, and the run would be dropped as our error.
+    unlock(work).context("could not read the agent's files")?;
     restore_git_rules(work, clean.path()).context("could not reset the agent's git rules")?;
 
     let git_dir = clean.path().join(".git");

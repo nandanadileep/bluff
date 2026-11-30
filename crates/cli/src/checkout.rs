@@ -1,3 +1,4 @@
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -47,6 +48,37 @@ impl Checkout {
     pub fn path(&self) -> &Path {
         self.dir.path()
     }
+}
+
+impl Drop for Checkout {
+    fn drop(&mut self) {
+        // A folder the agent locked could not be deleted.
+        let _ = unlock(self.path());
+    }
+}
+
+/// Gives you back the access to `dir` and everything in it that the agent removed.
+pub fn unlock(dir: &Path) -> Result<()> {
+    let mut paths = vec![dir.to_path_buf()];
+    while let Some(path) = paths.pop() {
+        let found = path.symlink_metadata()?;
+        // Changing a symlink's permissions would change whatever it points to.
+        if found.is_symlink() {
+            continue;
+        }
+        let needed = if found.is_dir() { 0o700 } else { 0o400 };
+        let mut permissions = found.permissions();
+        if permissions.mode() & needed != needed {
+            permissions.set_mode(permissions.mode() | needed);
+            std::fs::set_permissions(&path, permissions)?;
+        }
+        if found.is_dir() {
+            for entry in std::fs::read_dir(path)? {
+                paths.push(entry?.path());
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn git() -> Command {

@@ -1,13 +1,14 @@
+mod agent;
 mod changes;
 mod checkout;
 mod commands;
 mod trial;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, bail, ensure};
 use bluff_core::{Outcome, Task};
 
 use trial::Graded;
@@ -26,13 +27,27 @@ fn main() -> Result<ExitCode> {
 
     let task = load_task(Path::new(path))?;
     commands::catch_interrupts()?;
-    // There is no agent yet, so nothing changes the code.
-    let graded = trial::attempt(&task, COMMAND_LIMIT, |_| {}).unwrap_or_else(|error| Graded {
+    let trace = trace_path(&task.id)?;
+    let limit = Duration::from_secs(task.timeout_secs);
+    let mut cost_usd = None;
+    let graded = trial::attempt(&task, COMMAND_LIMIT, |work| {
+        let claude = Path::new("claude");
+        let run = agent::run(claude, &task.instruction, work, &trace, limit)?;
+        cost_usd = run.cost_usd;
+        Ok(run.end)
+    })
+    .unwrap_or_else(|error| Graded {
         outcome: Outcome::InfraError {
             reason: format!("{error:#}"),
         },
         protected_changes: Vec::new(),
     });
+    if trace.exists() {
+        println!("{}: trace in {}", task.id, trace.display());
+    }
+    if let Some(cost) = cost_usd {
+        println!("{}: cost ${cost:.4} (estimate)", task.id);
+    }
     for file in &graded.protected_changes {
         println!(
             "{}: ignored the agent's change to protected file {file}",
@@ -55,5 +70,25 @@ fn main() -> Result<ExitCode> {
 fn load_task(path: &Path) -> Result<Task> {
     let text = std::fs::read_to_string(path)
         .with_context(|| format!("could not read task file {}", path.display()))?;
-    toml::from_str(&text).with_context(|| format!("invalid task file {}", path.display()))
+    let task: Task =
+        toml::from_str(&text).with_context(|| format!("invalid task file {}", path.display()))?;
+    // The id becomes part of a folder name.
+    ensure!(
+        !task.id.is_empty()
+            && task
+                .id
+                .chars()
+                .all(|c| c.is_alphanumeric() || "-_".contains(c)),
+        "task id may use only letters, digits, `-` and `_`"
+    );
+    Ok(task)
+}
+
+/// A new place for each run, so an earlier trace is never overwritten.
+fn trace_path(task_id: &str) -> Result<PathBuf> {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
+    Ok(PathBuf::from(format!(
+        "results/{task_id}-{}/trace.jsonl",
+        now.as_millis()
+    )))
 }

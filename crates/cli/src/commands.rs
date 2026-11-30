@@ -1,7 +1,7 @@
 use std::io::{Read, Seek};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Command, ExitStatus, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,6 +16,25 @@ static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 pub fn catch_interrupts() -> Result<()> {
     ctrlc::set_handler(|| INTERRUPTED.store(true, Ordering::SeqCst))
         .context("could not set the Ctrl+C handler")
+}
+
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
+}
+
+/// Waits until `child` exits, `limit` passes or you press Ctrl+C.
+/// `None` means it is still running.
+pub fn wait(child: &mut Child, limit: Duration) -> Result<Option<ExitStatus>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status));
+        }
+        if interrupted() || Instant::now() >= deadline {
+            return Ok(None);
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// Runs before the agent, so any failure means the environment is broken.
@@ -97,22 +116,13 @@ fn shell(command: &str, dir: &Path, limit: Duration) -> Result<Run> {
         .spawn()
         .context("could not start the shell")?;
 
-    let deadline = Instant::now() + limit;
-    let finished = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if INTERRUPTED.load(Ordering::SeqCst) || Instant::now() >= deadline {
-            break None;
-        }
-        thread::sleep(Duration::from_millis(20));
-    };
+    let finished = wait(&mut child, limit)?;
 
     // Fails harmlessly when nothing is left in the group.
     let _ = kill_process_group(Pid::from_child(&child), Signal::KILL);
     child.wait()?;
 
-    if INTERRUPTED.load(Ordering::SeqCst) {
+    if interrupted() {
         bail!("interrupted");
     }
     let Some(status) = finished else {
