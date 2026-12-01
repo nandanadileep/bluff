@@ -1,6 +1,6 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
-use evalstats::{mean, standard_error};
+use evalstats::{clopper_pearson, mean, standard_error};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -35,6 +35,33 @@ fn mean_and_standard_error_match_scipy() {
             standard_error(&case.values).unwrap(),
             case.standard_error,
             &format!("{name} standard error"),
+        );
+    }
+}
+
+#[derive(Deserialize)]
+struct IntervalCase {
+    passes: u64,
+    trials: u64,
+    level: f64,
+    low: f64,
+    high: f64,
+}
+
+#[test]
+fn clopper_pearson_matches_scipy() {
+    let cases: Vec<IntervalCase> =
+        serde_json::from_str(include_str!("golden/clopper_pearson.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = format!("{} of {} at {}", case.passes, case.trials, case.level);
+        let estimate = clopper_pearson(case.passes, case.trials, case.level).unwrap();
+        assert_close(estimate.ci.0, case.low, &format!("{name} low"));
+        assert_close(estimate.ci.1, case.high, &format!("{name} high"));
+        assert_close(
+            estimate.point,
+            case.passes as f64 / case.trials as f64,
+            &format!("{name} point"),
         );
     }
 }
