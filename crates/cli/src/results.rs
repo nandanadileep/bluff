@@ -21,7 +21,7 @@ pub fn save(result: &TrialResult, folder: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use bluff_core::{AgentInfo, Outcome, TestGroup};
+    use bluff_core::{AgentInfo, Outcome, SCHEMA_VERSION, TestGroup};
     use serde_json::json;
     use tempfile::TempDir;
 
@@ -32,7 +32,9 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let folder = dir.path().join("results/run");
         let mut result = TrialResult {
+            schema_version: SCHEMA_VERSION,
             task_id: "task".into(),
+            task_fingerprint: "abc".into(),
             outcome: Outcome::Fail {
                 group: TestGroup::PassToPass,
             },
@@ -55,7 +57,9 @@ mod tests {
         assert_eq!(
             saved,
             json!({
+                "schema_version": 1,
                 "task_id": "task",
+                "task_fingerprint": "abc",
                 "outcome": { "Fail": { "group": "pass_to_pass" } },
                 "agent": { "model": "m", "version": "1.2" },
                 "protected_changes": ["test.py"],

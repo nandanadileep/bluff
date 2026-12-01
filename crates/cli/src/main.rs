@@ -10,7 +10,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail, ensure};
-use bluff_core::{Outcome, Task, TestGroup, TrialResult};
+use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult};
 
 use trial::Graded;
 
@@ -48,6 +48,8 @@ fn main() -> Result<ExitCode> {
         protected_changes: Vec::new(),
     });
     let result = TrialResult {
+        schema_version: SCHEMA_VERSION,
+        task_fingerprint: task.fingerprint(),
         task_id: task.id,
         outcome: graded.outcome,
         agent,

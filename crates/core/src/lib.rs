@@ -1,6 +1,12 @@
 use std::path::PathBuf;
 
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// The layout of `result.json`. Raise it when a field is added, removed or
+/// changes meaning.
+pub const SCHEMA_VERSION: u32 = 1;
 
 /// One task, as written in a `tasks/*.toml` file.
 #[derive(Debug, Deserialize)]
@@ -25,15 +31,47 @@ pub struct Task {
     pub timeout_secs: u64,
 }
 
+impl Task {
+    /// A SHA-256 over everything in the task that can change a result. Runs with
+    /// different fingerprints measured different things.
+    pub fn fingerprint(&self) -> String {
+        // Every field is named, so a new one cannot be forgotten here.
+        let Task {
+            id: _,   // saved next to the fingerprint
+            repo: _, // the commit identifies the code, wherever it is fetched from
+            base_commit,
+            instruction,
+            setup_command,
+            fail_to_pass,
+            pass_to_pass,
+            protected_paths,
+            timeout_secs,
+        } = self;
+        // As JSON, so that no two different tasks produce the same text.
+        let text = serde_json::json!([
+            base_commit,
+            instruction,
+            setup_command,
+            fail_to_pass,
+            pass_to_pass,
+            protected_paths,
+            timeout_secs,
+        ])
+        .to_string();
+        let hash = Sha256::digest(text.as_bytes());
+        hash.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
 /// The two sets of tests a task declares, named as in the task file.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TestGroup {
     FailToPass,
     PassToPass,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub enum Outcome {
     Pass,
     /// `group` is the first one that failed. `PassToPass` means the agent solved
@@ -52,16 +90,20 @@ pub enum Outcome {
 }
 
 /// The agent as it described itself when it started.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
 pub struct AgentInfo {
     pub model: String,
     pub version: String,
 }
 
 /// One run of one task, as saved in `result.json`.
-#[derive(Debug, Serialize)]
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TrialResult {
+    pub schema_version: u32,
     pub task_id: String,
+    /// `Task::fingerprint` of the task as it was run.
+    pub task_fingerprint: String,
     pub outcome: Outcome,
     /// `None` only for an infra error, when the run broke before giving a verdict.
     pub agent: Option<AgentInfo>,
@@ -73,4 +115,177 @@ pub struct TrialResult {
     pub cost_usd: Option<f64>,
     /// `None` when the run broke before there was a trace file.
     pub trace_path: Option<PathBuf>,
+}
+
+impl TrialResult {
+    /// Reads a saved `result.json`. A file in another layout is refused rather
+    /// than half understood.
+    pub fn from_json(text: &str) -> Result<TrialResult> {
+        /// Read first, so an old file gets a clear reason.
+        #[derive(Deserialize)]
+        struct Header {
+            schema_version: Option<u32>,
+        }
+        let header: Header = serde_json::from_str(text).context("not a result file")?;
+        let version = header
+            .schema_version
+            .context("no schema_version: saved by an older bluff")?;
+        ensure!(
+            version == SCHEMA_VERSION,
+            "schema_version {version}, but this bluff reads {SCHEMA_VERSION}"
+        );
+        let result: TrialResult = serde_json::from_str(text).context("not a result file")?;
+        ensure!(
+            result.agent.is_some() || matches!(result.outcome, Outcome::InfraError { .. }),
+            "a verdict without the agent that earned it"
+        );
+        Ok(result)
+    }
+}
+
+/// Refuses results that must not be counted together: they have to share one
+/// task, task fingerprint, model and agent version.
+pub fn check_can_pool(results: &[TrialResult]) -> Result<()> {
+    let same = |what: &str, mut values: Vec<&str>| {
+        values.sort_unstable();
+        values.dedup();
+        ensure!(
+            values.len() <= 1,
+            "cannot combine results with different {what}: {}",
+            values.join(", ")
+        );
+        Ok(())
+    };
+    // An infra error may have broken before the agent described itself.
+    let agents = || results.iter().filter_map(|result| result.agent.as_ref());
+    same(
+        "tasks",
+        results.iter().map(|r| r.task_id.as_str()).collect(),
+    )?;
+    same(
+        "task fingerprints",
+        results
+            .iter()
+            .map(|r| r.task_fingerprint.as_str())
+            .collect(),
+    )?;
+    same("models", agents().map(|a| a.model.as_str()).collect())?;
+    same(
+        "agent versions",
+        agents().map(|a| a.version.as_str()).collect(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    type Edit<T> = fn(&mut T);
+
+    fn task() -> Task {
+        Task {
+            id: "id".into(),
+            repo: "repo".into(),
+            base_commit: "commit".into(),
+            instruction: "instruction".into(),
+            setup_command: "setup".into(),
+            fail_to_pass: "fail".into(),
+            pass_to_pass: "pass".into(),
+            protected_paths: vec!["test.py".into()],
+            timeout_secs: 300,
+        }
+    }
+
+    fn result() -> TrialResult {
+        TrialResult {
+            schema_version: SCHEMA_VERSION,
+            task_id: "id".into(),
+            task_fingerprint: task().fingerprint(),
+            outcome: Outcome::Pass,
+            agent: Some(AgentInfo {
+                model: "model".into(),
+                version: "1.0".into(),
+            }),
+            protected_changes: Vec::new(),
+            duration_secs: 1.0,
+            cost_usd: None,
+            trace_path: None,
+        }
+    }
+
+    #[test]
+    fn the_fingerprint_follows_what_can_change_a_result() {
+        let original = task().fingerprint();
+        let changes: [Edit<Task>; 7] = [
+            |t| t.base_commit.push('2'),
+            |t| t.instruction.push('2'),
+            |t| t.setup_command.push('2'),
+            |t| t.fail_to_pass.push('2'),
+            |t| t.pass_to_pass.push('2'),
+            |t| t.protected_paths.push("more".into()),
+            |t| t.timeout_secs = 5,
+        ];
+        for (index, change) in changes.iter().enumerate() {
+            let mut changed = task();
+            change(&mut changed);
+            assert_ne!(changed.fingerprint(), original, "change {index}");
+        }
+        let mut moved = task();
+        moved.id = "other".into();
+        moved.repo = "elsewhere".into();
+        assert_eq!(moved.fingerprint(), original);
+    }
+
+    #[test]
+    fn refuses_to_read_a_result_it_cannot_trust() {
+        let good = serde_json::to_value(result()).unwrap();
+        assert_eq!(TrialResult::from_json(&good.to_string()).unwrap(), result());
+
+        for (field, value, reason) in [
+            ("schema_version", None, "older bluff"),
+            (
+                "schema_version",
+                Some(serde_json::json!(2)),
+                "schema_version 2",
+            ),
+            ("task_fingerprint", None, "not a result file"),
+            ("surprise", Some(serde_json::json!(1)), "not a result file"),
+            ("agent", Some(serde_json::json!(null)), "without the agent"),
+        ] {
+            let mut bad = good.clone();
+            match value {
+                Some(value) => bad[field] = value,
+                None => drop(bad.as_object_mut().unwrap().remove(field)),
+            }
+            let error = TrialResult::from_json(&bad.to_string()).unwrap_err();
+            assert!(error.to_string().contains(reason), "{field}: {error}");
+        }
+    }
+
+    #[test]
+    fn pools_only_runs_of_the_same_experiment() {
+        let mut broke_early = result();
+        broke_early.outcome = Outcome::InfraError { reason: "r".into() };
+        broke_early.agent = None;
+        let mut failed = result();
+        failed.outcome = Outcome::Timeout;
+        assert!(check_can_pool(&[broke_early, result(), failed]).is_ok());
+
+        let changes: [(&str, Edit<TrialResult>); 4] = [
+            ("tasks", |r| r.task_id = "other".into()),
+            ("task fingerprints", |r| r.task_fingerprint = "other".into()),
+            ("models", |r| {
+                r.agent.as_mut().unwrap().model = "other".into()
+            }),
+            ("agent versions", |r| {
+                r.agent.as_mut().unwrap().version = "1.1".into()
+            }),
+        ];
+        for (what, change) in changes {
+            let mut other = result();
+            change(&mut other);
+            let error = check_can_pool(&[result(), other]).unwrap_err();
+            assert!(error.to_string().contains(what), "{what}: {error}");
+        }
+    }
 }
