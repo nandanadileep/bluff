@@ -2,13 +2,15 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: bluff run <task.toml> [--trials N]";
+const USAGE: &str = "usage: bluff run <task.toml> [--trials N] [--max-usd DOLLARS]";
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub task: PathBuf,
     /// How many runs the batch holds in total, counting ones saved earlier.
     pub trials: usize,
+    /// The most this command may spend before it stops starting runs.
+    pub max_usd: Option<f64>,
 }
 
 pub fn parse(args: &[String]) -> Result<Args> {
@@ -20,6 +22,7 @@ pub fn parse(args: &[String]) -> Result<Args> {
     ensure!(!task.starts_with("--"), "{USAGE}");
 
     let mut trials = None;
+    let mut max_usd = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -30,12 +33,19 @@ pub fn parse(args: &[String]) -> Result<Args> {
                 let count = value.parse::<usize>().ok().filter(|count| *count > 0);
                 trials = Some(count.context("--trials must be a whole number, 1 or more")?);
             }
+            "--max-usd" => {
+                ensure!(max_usd.is_none(), "--max-usd was given twice");
+                let amount = value.parse::<f64>().ok();
+                let amount = amount.filter(|amount| amount.is_finite() && *amount > 0.0);
+                max_usd = Some(amount.context("--max-usd must be a number of dollars above 0")?);
+            }
             other => bail!("unknown option `{other}`, {USAGE}"),
         }
     }
     Ok(Args {
         task: task.into(),
         trials: trials.unwrap_or(1),
+        max_usd,
     })
 }
 
@@ -52,8 +62,9 @@ mod tests {
     fn reads_the_task_and_the_number_of_runs() {
         let args = parse_words("run t.toml").unwrap();
         assert_eq!((args.task, args.trials), ("t.toml".into(), 1));
-        let args = parse_words("run t.toml --trials 10").unwrap();
-        assert_eq!(args.trials, 10);
+        let args = parse_words("run t.toml --trials 10 --max-usd 0.5").unwrap();
+        assert_eq!((args.trials, args.max_usd), (10, Some(0.5)));
+        assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
     }
 
     #[test]
@@ -69,6 +80,13 @@ mod tests {
             "run t.toml --trials ten",
             "run t.toml --trials 1 --trials 2",
             "run t.toml --tirals 3",
+            "run t.toml --max-usd",
+            "run t.toml --max-usd 0",
+            "run t.toml --max-usd -2",
+            "run t.toml --max-usd NaN",
+            "run t.toml --max-usd inf",
+            "run t.toml --max-usd $5",
+            "run t.toml --max-usd 1 --max-usd 2",
         ] {
             assert!(parse_words(line).is_err(), "{line:?}");
         }

@@ -24,8 +24,9 @@ fn main() -> Result<ExitCode> {
     let args = args::parse(&args)?;
     let task = load_task(&args.task)?;
     commands::catch_interrupts()?;
-    // Exit code 1 means `bluff` was called wrongly. 2 means the batch broke.
-    Ok(match run_batch(&task, args.trials) {
+    // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
+    // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
+    Ok(match run_batch(&task, args.trials, args.max_usd) {
         Ok(code) => code,
         Err(error) => {
             println!("{}: {error:#}", task.id);
@@ -34,7 +35,7 @@ fn main() -> Result<ExitCode> {
     })
 }
 
-fn run_batch(task: &Task, trials: usize) -> Result<ExitCode> {
+fn run_batch(task: &Task, trials: usize, max_usd: Option<f64>) -> Result<ExitCode> {
     let claude = Path::new("claude");
     let version = agent::installed_version(claude)?;
     let task_fingerprint = task.fingerprint();
@@ -47,8 +48,19 @@ fn run_batch(task: &Task, trials: usize) -> Result<ExitCode> {
     let folder = batch::folder_for(Path::new("results"), &task.id, &key, &version);
     let id = &task.id;
     println!("{id}: batch in {}", folder.display());
+    if let Some(max_usd) = max_usd {
+        println!(
+            "{id}: spending limit ${max_usd} for this command, checked between runs, \
+             so the last run can go over it by up to ${:.2}",
+            agent::MAX_RUN_USD
+        );
+    }
+    let limit = max_usd.map(|max_usd| batch::Limit {
+        max_usd,
+        unknown_run_usd: agent::MAX_RUN_USD,
+    });
 
-    let report = batch::run(&folder, trials, |run| {
+    let report = batch::run(&folder, trials, limit, |run| {
         let result = one_run(task, &task_fingerprint, &runner_fingerprint, claude, run)?;
         // The folder is named after `claude --version`. A run that says otherwise
         // started after an update, and must not be counted in this folder.
@@ -67,9 +79,19 @@ fn run_batch(task: &Task, trials: usize) -> Result<ExitCode> {
         report.results.len(),
         folder.display()
     );
+    if let Some(max_usd) = max_usd {
+        println!(
+            "{id}: spent about ${:.4} of ${max_usd} (Claude Code's estimates)",
+            report.spent_usd
+        );
+    }
     if report.interrupted {
         println!("{id}: interrupted, run the same command to continue");
         return Ok(ExitCode::from(130));
+    }
+    if report.out_of_budget {
+        println!("{id}: stopped at the spending limit, run the command again to continue");
+        return Ok(ExitCode::from(3));
     }
     let broke = report.results[report.already_saved..]
         .iter()

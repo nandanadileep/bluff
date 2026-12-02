@@ -17,7 +17,7 @@ use crate::commands;
 const MODEL: &str = "claude-sonnet-5-5";
 
 /// Stops a runaway agent from spending without limit.
-const MAX_BUDGET_USD: &str = "1.00";
+pub const MAX_RUN_USD: f64 = 1.0;
 
 /// Shell commands can write only inside the agent's folder and its temporary
 /// folder, and have no network. If the sandbox cannot start, Claude Code exits.
@@ -34,29 +34,33 @@ const SETTINGS: &str = r#"{
 
 /// How Claude Code is started. Changing any of it can change results, so it is
 /// part of every run's fingerprint.
-const ARGUMENTS: &[&str] = &[
-    "--print",
-    "--output-format",
-    "stream-json",
-    "--verbose",
-    "--model",
-    MODEL,
-    "--max-budget-usd",
-    MAX_BUDGET_USD,
-    // Your own settings, memory and MCP servers stay out. The repo's stay in.
-    "--setting-sources",
-    "project",
-    "--strict-mcp-config",
-    "--no-session-persistence",
-    "--tools",
-    "Bash,Read,Edit,Write",
-    "--permission-mode",
-    "acceptEdits",
-    "--permission-prompts",
-    "none",
-    "--settings",
-    SETTINGS,
-];
+fn arguments() -> Vec<String> {
+    let budget = format!("{MAX_RUN_USD:.2}");
+    let list = [
+        "--print",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--model",
+        MODEL,
+        "--max-budget-usd",
+        &budget,
+        // Your own settings, memory and MCP servers stay out. The repo's stay in.
+        "--setting-sources",
+        "project",
+        "--strict-mcp-config",
+        "--no-session-persistence",
+        "--tools",
+        "Bash,Read,Edit,Write",
+        "--permission-mode",
+        "acceptEdits",
+        "--permission-prompts",
+        "none",
+        "--settings",
+        SETTINGS,
+    ];
+    list.map(String::from).to_vec()
+}
 
 /// Set for the agent, on top of the few variables it is allowed to see.
 const ENVIRONMENT: &[(&str, &str)] = &[
@@ -73,7 +77,7 @@ pub fn settings_text() -> String {
         .iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
-    format!("{}\n{}", ARGUMENTS.join("\0"), environment.join("\0"))
+    format!("{}\n{}", arguments().join("\0"), environment.join("\0"))
 }
 
 /// Everything else in your environment is hidden from the agent.
@@ -161,7 +165,7 @@ pub fn run(
     input.rewind()?;
 
     let mut child = Command::new(program)
-        .args(ARGUMENTS)
+        .args(arguments())
         .current_dir(work)
         .env_clear()
         .envs(KEPT_VARIABLES.iter().filter_map(|name| {

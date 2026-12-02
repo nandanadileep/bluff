@@ -9,12 +9,24 @@ use bluff_core::{TrialResult, check_can_pool};
 
 use crate::results;
 
+/// A spending limit for one command. Costs are Claude Code's own estimates.
+#[derive(Debug, Clone, Copy)]
+pub struct Limit {
+    pub max_usd: f64,
+    /// Counted for a run that reported no cost, so unknown never means free.
+    pub unknown_run_usd: f64,
+}
+
 #[derive(Debug)]
 pub struct Report {
     /// Every result in the folder. The ones saved by earlier commands come first.
     pub results: Vec<TrialResult>,
     pub already_saved: usize,
     pub interrupted: bool,
+    /// The limit was reached before all the runs were done.
+    pub out_of_budget: bool,
+    /// What the runs of this command cost, counting `unknown_run_usd` where needed.
+    pub spent_usd: f64,
 }
 
 /// Where the batch lives. `key` stands for the task and the runner settings,
@@ -27,9 +39,13 @@ pub fn folder_for(root: &Path, task_id: &str, key: &str, version: &str) -> PathB
 /// Runs the task until the folder holds `trials` results, saving each one.
 /// `one` does a single run in the folder it is given, and returns `None` when
 /// Ctrl+C stopped it, so nothing from that run is kept.
+///
+/// With a `limit`, no new run starts once this command has spent that much, so
+/// the last run can go over it. Runs saved by earlier commands do not count.
 pub fn run(
     folder: &Path,
     trials: usize,
+    limit: Option<Limit>,
     mut one: impl FnMut(&Path) -> Result<Option<TrialResult>>,
 ) -> Result<Report> {
     let mut results = load(folder)?;
@@ -39,7 +55,13 @@ pub fn run(
         println!("{already_saved} of {trials} runs already saved");
     }
     let mut interrupted = false;
+    let mut out_of_budget = false;
+    let mut spent_usd = 0.0;
     while results.len() < trials {
+        if limit.is_some_and(|limit| spent_usd >= limit.max_usd) {
+            out_of_budget = true;
+            break;
+        }
         println!("run {} of {trials}", results.len() + 1);
         let path = claim_next(folder)?;
         match one(&path)? {
@@ -52,6 +74,9 @@ pub fn run(
             Some(result) => {
                 let saved = results::save(&result, &path)?;
                 println!("{}: result in {}", result.task_id, saved.display());
+                if let Some(limit) = limit {
+                    spent_usd += result.cost_usd.unwrap_or(limit.unknown_run_usd);
+                }
                 results.push(result);
                 check_can_pool(&results).with_context(|| {
                     format!(
@@ -66,6 +91,8 @@ pub fn run(
         results,
         already_saved,
         interrupted,
+        out_of_budget,
+        spent_usd,
     })
 }
 
@@ -140,6 +167,10 @@ mod tests {
     use super::*;
 
     fn result(version: &str) -> TrialResult {
+        costing(version, None)
+    }
+
+    fn costing(version: &str, cost_usd: Option<f64>) -> TrialResult {
         TrialResult {
             schema_version: SCHEMA_VERSION,
             task_id: "task".into(),
@@ -152,7 +183,7 @@ mod tests {
             }),
             protected_changes: Vec::new(),
             duration_secs: 1.0,
-            cost_usd: None,
+            cost_usd,
             trace_path: None,
         }
     }
@@ -168,7 +199,7 @@ mod tests {
 
         // Two runs finish, and the third is stopped by Ctrl+C.
         let mut script = vec![finished("1"), finished("1"), Ok(None)].into_iter();
-        let report = run(&folder, 4, |_| script.next().unwrap()).unwrap();
+        let report = run(&folder, 4, None, |_| script.next().unwrap()).unwrap();
         assert!(report.interrupted);
         assert_eq!(report.results.len(), 2);
         assert_eq!(run_numbers(&folder).unwrap(), [1, 2]);
@@ -176,7 +207,7 @@ mod tests {
         // A crash left a folder without a result. It is not counted and not reused.
         std::fs::create_dir(folder.join("run-03")).unwrap();
         let mut started = Vec::new();
-        let report = run(&folder, 4, |path| {
+        let report = run(&folder, 4, None, |path| {
             started.push(path.file_name().unwrap().to_string_lossy().into_owned());
             finished("1")
         })
@@ -187,14 +218,45 @@ mod tests {
     }
 
     #[test]
+    fn no_new_run_starts_once_the_limit_is_spent() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("batch");
+        let limit = Limit {
+            max_usd: 0.5,
+            unknown_run_usd: 1.0,
+        };
+        let costly = |cost| move |_: &Path| Ok(Some(costing("1", cost)));
+
+        // 0.3 and then 0.6 spent: the second run starts, the third does not.
+        let report = run(&folder, 9, Some(limit), costly(Some(0.3))).unwrap();
+        assert_eq!(report.results.len(), 2);
+        assert!(report.out_of_budget);
+        assert!((report.spent_usd - 0.6).abs() < 1e-9);
+
+        // Runs saved by an earlier command are not spent again.
+        let report = run(&folder, 9, Some(limit), costly(Some(0.3))).unwrap();
+        assert_eq!(report.results.len(), 4);
+
+        // A run that reported no cost counts as the most one run can cost.
+        let report = run(&folder, 9, Some(limit), costly(None)).unwrap();
+        assert_eq!(report.results.len(), 5);
+        assert_eq!(report.spent_usd, 1.0);
+
+        // Without a limit, nothing stops it.
+        let report = run(&folder, 9, None, costly(Some(5.0))).unwrap();
+        assert_eq!(report.results.len(), 9);
+        assert!(!report.out_of_budget);
+    }
+
+    #[test]
     fn a_run_that_differs_from_the_batch_is_refused() {
         let dir = TempDir::new().unwrap();
         let folder = dir.path().join("batch");
-        run(&folder, 1, |_| finished("1")).unwrap();
+        run(&folder, 1, None, |_| finished("1")).unwrap();
 
         // Claude Code updated between the first run and the second.
         let mut started = 0;
-        let error = run(&folder, 3, |_| {
+        let error = run(&folder, 3, None, |_| {
             started += 1;
             finished("2")
         })
@@ -203,7 +265,7 @@ mod tests {
         assert_eq!(started, 1, "the batch went on after the mismatch");
 
         // The odd run is saved, so the folder now refuses to start at all.
-        let error = run(&folder, 3, |_| panic!("a run started")).unwrap_err();
+        let error = run(&folder, 3, None, |_| panic!("a run started")).unwrap_err();
         assert!(format!("{error:#}").contains("do not belong"), "{error:#}");
     }
 
@@ -213,7 +275,7 @@ mod tests {
         let folder = dir.path().join("batch");
         std::fs::create_dir_all(folder.join("run-01")).unwrap();
         std::fs::write(folder.join("run-01/result.json"), "{}").unwrap();
-        let error = run(&folder, 3, |_| panic!("a run started")).unwrap_err();
+        let error = run(&folder, 3, None, |_| panic!("a run started")).unwrap_err();
         assert!(format!("{error:#}").contains("run-01"), "{error:#}");
     }
 }
