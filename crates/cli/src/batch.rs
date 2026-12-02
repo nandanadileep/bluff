@@ -1,0 +1,219 @@
+//! A batch is the folder of runs of one task, set up one way. Running the same
+//! command again continues it.
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result};
+use bluff_core::{TrialResult, check_can_pool};
+
+use crate::results;
+
+#[derive(Debug)]
+pub struct Report {
+    /// Every result in the folder. The ones saved by earlier commands come first.
+    pub results: Vec<TrialResult>,
+    pub already_saved: usize,
+    pub interrupted: bool,
+}
+
+/// Where the batch lives. `key` stands for the task and the runner settings,
+/// and the Claude Code version is in the name, so a different one starts a new batch.
+pub fn folder_for(root: &Path, task_id: &str, key: &str, version: &str) -> PathBuf {
+    let short: String = key.chars().take(8).collect();
+    root.join(format!("{task_id}-{short}-v{version}"))
+}
+
+/// Runs the task until the folder holds `trials` results, saving each one.
+/// `one` does a single run in the folder it is given, and returns `None` when
+/// Ctrl+C stopped it, so nothing from that run is kept.
+pub fn run(
+    folder: &Path,
+    trials: usize,
+    mut one: impl FnMut(&Path) -> Result<Option<TrialResult>>,
+) -> Result<Report> {
+    let mut results = load(folder)?;
+    check_can_pool(&results).context("the runs already saved do not belong together")?;
+    let already_saved = results.len();
+    if already_saved > 0 {
+        println!("{already_saved} of {trials} runs already saved");
+    }
+    let mut interrupted = false;
+    while results.len() < trials {
+        println!("run {} of {trials}", results.len() + 1);
+        let path = claim_next(folder)?;
+        match one(&path)? {
+            None => {
+                // Only our own empty-ish folder, made a moment ago.
+                let _ = std::fs::remove_dir_all(&path);
+                interrupted = true;
+                break;
+            }
+            Some(result) => {
+                let saved = results::save(&result, &path)?;
+                println!("{}: result in {}", result.task_id, saved.display());
+                results.push(result);
+                check_can_pool(&results).with_context(|| {
+                    format!(
+                        "the last run is saved in {}, move it out to continue",
+                        path.display()
+                    )
+                })?;
+            }
+        }
+    }
+    Ok(Report {
+        results,
+        already_saved,
+        interrupted,
+    })
+}
+
+/// The results saved in `folder`, oldest first. A run that never finished left
+/// no result, and does not count. A result that cannot be read stops everything:
+/// skipping it would quietly change the pass rate.
+pub fn load(folder: &Path) -> Result<Vec<TrialResult>> {
+    let mut results = Vec::new();
+    for number in run_numbers(folder)? {
+        let path = run_folder(folder, number).join("result.json");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not read {}", path.display()));
+            }
+        };
+        let result = TrialResult::from_json(&text)
+            .with_context(|| format!("could not use {}", path.display()))?;
+        results.push(result);
+    }
+    Ok(results)
+}
+
+fn run_folder(folder: &Path, number: u32) -> PathBuf {
+    folder.join(format!("run-{number:02}"))
+}
+
+/// The numbers of the `run-N` folders, finished or not, in order.
+fn run_numbers(folder: &Path) -> Result<Vec<u32>> {
+    let entries = match std::fs::read_dir(folder) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => {
+            return Err(error).with_context(|| format!("could not read {}", folder.display()));
+        }
+    };
+    let mut numbers = Vec::new();
+    for entry in entries {
+        let name = entry?.file_name();
+        let number = name.to_str().and_then(|name| name.strip_prefix("run-"));
+        numbers.extend(number.and_then(|number| number.parse::<u32>().ok()));
+    }
+    numbers.sort_unstable();
+    Ok(numbers)
+}
+
+/// Makes the folder for the next run. Numbers are never reused, so an
+/// unfinished run's files stay where they are.
+fn claim_next(folder: &Path) -> Result<PathBuf> {
+    std::fs::create_dir_all(folder)
+        .with_context(|| format!("could not create {}", folder.display()))?;
+    let mut number = run_numbers(folder)?.last().map_or(1, |last| last + 1);
+    loop {
+        let path = run_folder(folder, number);
+        match std::fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            // Another bluff took this number a moment ago.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => number += 1,
+            Err(error) => {
+                return Err(error).with_context(|| format!("could not create {}", path.display()));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bluff_core::{AgentInfo, Outcome, SCHEMA_VERSION};
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn result(version: &str) -> TrialResult {
+        TrialResult {
+            schema_version: SCHEMA_VERSION,
+            task_id: "task".into(),
+            task_fingerprint: "task".into(),
+            runner_fingerprint: "runner".into(),
+            outcome: Outcome::Pass,
+            agent: Some(AgentInfo {
+                model: "model".into(),
+                version: version.into(),
+            }),
+            protected_changes: Vec::new(),
+            duration_secs: 1.0,
+            cost_usd: None,
+            trace_path: None,
+        }
+    }
+
+    fn finished(version: &str) -> Result<Option<TrialResult>> {
+        Ok(Some(result(version)))
+    }
+
+    #[test]
+    fn a_stopped_batch_continues_where_it_stopped() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("batch");
+
+        // Two runs finish, and the third is stopped by Ctrl+C.
+        let mut script = vec![finished("1"), finished("1"), Ok(None)].into_iter();
+        let report = run(&folder, 4, |_| script.next().unwrap()).unwrap();
+        assert!(report.interrupted);
+        assert_eq!(report.results.len(), 2);
+        assert_eq!(run_numbers(&folder).unwrap(), [1, 2]);
+
+        // A crash left a folder without a result. It is not counted and not reused.
+        std::fs::create_dir(folder.join("run-03")).unwrap();
+        let mut started = Vec::new();
+        let report = run(&folder, 4, |path| {
+            started.push(path.file_name().unwrap().to_string_lossy().into_owned());
+            finished("1")
+        })
+        .unwrap();
+        assert_eq!(started, ["run-04", "run-05"]);
+        assert_eq!((report.already_saved, report.results.len()), (2, 4));
+        assert!(!report.interrupted);
+    }
+
+    #[test]
+    fn a_run_that_differs_from_the_batch_is_refused() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("batch");
+        run(&folder, 1, |_| finished("1")).unwrap();
+
+        // Claude Code updated between the first run and the second.
+        let mut started = 0;
+        let error = run(&folder, 3, |_| {
+            started += 1;
+            finished("2")
+        })
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("agent versions"), "{error:#}");
+        assert_eq!(started, 1, "the batch went on after the mismatch");
+
+        // The odd run is saved, so the folder now refuses to start at all.
+        let error = run(&folder, 3, |_| panic!("a run started")).unwrap_err();
+        assert!(format!("{error:#}").contains("do not belong"), "{error:#}");
+    }
+
+    #[test]
+    fn a_saved_result_that_cannot_be_read_stops_the_batch() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("batch");
+        std::fs::create_dir_all(folder.join("run-01")).unwrap();
+        std::fs::write(folder.join("run-01/result.json"), "{}").unwrap();
+        let error = run(&folder, 3, |_| panic!("a run started")).unwrap_err();
+        assert!(format!("{error:#}").contains("run-01"), "{error:#}");
+    }
+}

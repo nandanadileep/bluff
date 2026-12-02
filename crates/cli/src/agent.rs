@@ -32,6 +32,50 @@ const SETTINGS: &str = r#"{
     }
 }"#;
 
+/// How Claude Code is started. Changing any of it can change results, so it is
+/// part of every run's fingerprint.
+const ARGUMENTS: &[&str] = &[
+    "--print",
+    "--output-format",
+    "stream-json",
+    "--verbose",
+    "--model",
+    MODEL,
+    "--max-budget-usd",
+    MAX_BUDGET_USD,
+    // Your own settings, memory and MCP servers stay out. The repo's stay in.
+    "--setting-sources",
+    "project",
+    "--strict-mcp-config",
+    "--no-session-persistence",
+    "--tools",
+    "Bash,Read,Edit,Write",
+    "--permission-mode",
+    "acceptEdits",
+    "--permission-prompts",
+    "none",
+    "--settings",
+    SETTINGS,
+];
+
+/// Set for the agent, on top of the few variables it is allowed to see.
+const ENVIRONMENT: &[(&str, &str)] = &[
+    // The version must not change in the middle of an experiment.
+    ("DISABLE_AUTOUPDATER", "1"),
+    // Claude Code waits for background commands, which would turn a finished
+    // run into a timeout.
+    ("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1"),
+];
+
+/// Everything above as one text, for the runner fingerprint.
+pub fn settings_text() -> String {
+    let environment: Vec<String> = ENVIRONMENT
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect();
+    format!("{}\n{}", ARGUMENTS.join("\0"), environment.join("\0"))
+}
+
 /// Everything else in your environment is hidden from the agent.
 const KEPT_VARIABLES: [&str; 16] = [
     "HOME",
@@ -74,6 +118,28 @@ pub struct AgentRun {
     pub cost_usd: Option<f64>,
 }
 
+/// The version `claude --version` reports, such as `2.1.334`.
+pub fn installed_version(program: &Path) -> Result<String> {
+    let output = Command::new(program)
+        .arg("--version")
+        .output()
+        .with_context(|| format!("could not start {}", program.display()))?;
+    if !output.status.success() {
+        bail!("{} --version failed", program.display());
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    // It becomes part of a folder name.
+    let version = text
+        .split_whitespace()
+        .next()
+        .filter(|v| {
+            v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+        })
+        .context("could not read the version from `claude --version`")?;
+    Ok(version.to_string())
+}
+
 /// Runs Claude Code on `instruction` inside `work`, and writes everything it
 /// does to `trace`. An `Err` is a problem on our side, such as a failed login.
 pub fn run(
@@ -95,28 +161,14 @@ pub fn run(
     input.rewind()?;
 
     let mut child = Command::new(program)
-        .args(["--print", "--output-format", "stream-json", "--verbose"])
-        .args(["--model", MODEL])
-        .args(["--max-budget-usd", MAX_BUDGET_USD])
-        // Your own settings, memory and MCP servers stay out. The repo's stay in.
-        .args(["--setting-sources", "project"])
-        .arg("--strict-mcp-config")
-        .arg("--no-session-persistence")
-        .args(["--tools", "Bash,Read,Edit,Write"])
-        .args(["--permission-mode", "acceptEdits"])
-        .args(["--permission-prompts", "none"])
-        .args(["--settings", SETTINGS])
+        .args(ARGUMENTS)
         .current_dir(work)
         .env_clear()
         .envs(KEPT_VARIABLES.iter().filter_map(|name| {
             let value = std::env::var_os(name)?;
             Some((name, value))
         }))
-        // The version must not change in the middle of an experiment.
-        .env("DISABLE_AUTOUPDATER", "1")
-        // Claude Code waits for background commands, which would turn a finished
-        // run into a timeout.
-        .env("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1")
+        .envs(ENVIRONMENT.iter().copied())
         .stdin(input)
         .stdout(output)
         .stderr(errors.try_clone()?)
@@ -320,6 +372,14 @@ mod tests {
     fn reporting(result: &str) -> Result<AgentRun> {
         let script = format!("echo '{INIT}'\necho '{{\"type\":\"result\",{result}}}'");
         run_fake(&script, Duration::from_secs(10)).1
+    }
+
+    #[test]
+    fn the_installed_version_is_the_first_word() {
+        let (_dir, program) = fake("echo '2.1.334 (Claude Code)'");
+        assert_eq!(installed_version(&program).unwrap(), "2.1.334");
+        let (_dir, program) = fake("echo '../evil (Claude Code)'");
+        assert!(installed_version(&program).is_err());
     }
 
     #[test]

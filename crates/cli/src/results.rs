@@ -35,6 +35,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             task_id: "task".into(),
             task_fingerprint: "abc".into(),
+            runner_fingerprint: "def".into(),
             outcome: Outcome::Fail {
                 group: TestGroup::PassToPass,
             },
@@ -57,9 +58,10 @@ mod tests {
         assert_eq!(
             saved,
             json!({
-                "schema_version": 1,
+                "schema_version": SCHEMA_VERSION,
                 "task_id": "task",
                 "task_fingerprint": "abc",
+                "runner_fingerprint": "def",
                 "outcome": { "Fail": { "group": "pass_to_pass" } },
                 "agent": { "model": "m", "version": "1.2" },
                 "protected_changes": ["test.py"],

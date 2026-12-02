@@ -1,16 +1,18 @@
 mod agent;
+mod args;
+mod batch;
 mod changes;
 mod checkout;
 mod commands;
 mod results;
 mod trial;
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::ExitCode;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail, ensure};
-use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult};
+use anyhow::{Context, Result, ensure};
+use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
 
 use trial::Graded;
 
@@ -19,23 +21,81 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [command, path] = args.as_slice() else {
-        bail!("usage: bluff run <task.toml>");
-    };
-    if command != "run" {
-        bail!("unknown command `{command}`, usage: bluff run <task.toml>");
-    }
-
-    let task = load_task(Path::new(path))?;
+    let args = args::parse(&args)?;
+    let task = load_task(&args.task)?;
     commands::catch_interrupts()?;
-    let folder = run_folder(&task.id)?;
+    // Exit code 1 means `bluff` was called wrongly. 2 means the batch broke.
+    Ok(match run_batch(&task, args.trials) {
+        Ok(code) => code,
+        Err(error) => {
+            println!("{}: {error:#}", task.id);
+            ExitCode::from(2)
+        }
+    })
+}
+
+fn run_batch(task: &Task, trials: usize) -> Result<ExitCode> {
+    let claude = Path::new("claude");
+    let version = agent::installed_version(claude)?;
+    let task_fingerprint = task.fingerprint();
+    let runner_fingerprint = hash_hex(&format!(
+        "{}\ncommand limit {}s",
+        agent::settings_text(),
+        COMMAND_LIMIT.as_secs()
+    ));
+    let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
+    let folder = batch::folder_for(Path::new("results"), &task.id, &key, &version);
+    let id = &task.id;
+    println!("{id}: batch in {}", folder.display());
+
+    let report = batch::run(&folder, trials, |run| {
+        let result = one_run(task, &task_fingerprint, &runner_fingerprint, claude, run)?;
+        // The folder is named after `claude --version`. A run that says otherwise
+        // started after an update, and must not be counted in this folder.
+        if let Some(agent) = result.as_ref().and_then(|result| result.agent.as_ref()) {
+            ensure!(
+                agent.version == version,
+                "Claude Code reported version {} but `claude --version` said {version}",
+                agent.version
+            );
+        }
+        Ok(result)
+    })?;
+
+    println!(
+        "{id}: {} of {trials} runs saved in {}",
+        report.results.len(),
+        folder.display()
+    );
+    if report.interrupted {
+        println!("{id}: interrupted, run the same command to continue");
+        return Ok(ExitCode::from(130));
+    }
+    let broke = report.results[report.already_saved..]
+        .iter()
+        .any(|result| matches!(result.outcome, Outcome::InfraError { .. }));
+    Ok(if broke {
+        ExitCode::from(2)
+    } else {
+        ExitCode::SUCCESS
+    })
+}
+
+/// One run of the task, in `folder`. The caller saves the result. `None` means
+/// Ctrl+C stopped it.
+fn one_run(
+    task: &Task,
+    task_fingerprint: &str,
+    runner_fingerprint: &str,
+    claude: &Path,
+    folder: &Path,
+) -> Result<Option<TrialResult>> {
     let trace = folder.join("trace.jsonl");
     let limit = Duration::from_secs(task.timeout_secs);
     let started = Instant::now();
     let mut agent = None;
     let mut cost_usd = None;
-    let graded = trial::attempt(&task, COMMAND_LIMIT, |work| {
-        let claude = Path::new("claude");
+    let graded = trial::attempt(task, COMMAND_LIMIT, |work| {
         let run = agent::run(claude, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;
@@ -47,10 +107,15 @@ fn main() -> Result<ExitCode> {
         },
         protected_changes: Vec::new(),
     });
+    // A run cut short by Ctrl+C says nothing about the agent.
+    if commands::interrupted() {
+        return Ok(None);
+    }
     let result = TrialResult {
         schema_version: SCHEMA_VERSION,
-        task_fingerprint: task.fingerprint(),
-        task_id: task.id,
+        task_id: task.id.clone(),
+        task_fingerprint: task_fingerprint.into(),
+        runner_fingerprint: runner_fingerprint.into(),
         outcome: graded.outcome,
         agent,
         protected_changes: graded.protected_changes,
@@ -58,8 +123,13 @@ fn main() -> Result<ExitCode> {
         cost_usd,
         trace_path: trace.exists().then_some(trace),
     };
-    let saved = results::save(&result, &folder);
+    describe(&result);
+    Ok(Some(result))
+}
 
+/// Prints what happened in one run. Saving is reported after this, so the
+/// verdict is visible even if saving fails.
+fn describe(result: &TrialResult) {
     let id = &result.task_id;
     if let Some(trace) = &result.trace_path {
         println!("{id}: trace in {}", trace.display());
@@ -81,23 +151,6 @@ fn main() -> Result<ExitCode> {
         }
         verdict => println!("{id}: {verdict:?}"),
     }
-    // Saving is reported last, so the verdict is visible even if it fails.
-    let broke = match saved {
-        Ok(path) => {
-            println!("{id}: result in {}", path.display());
-            matches!(result.outcome, Outcome::InfraError { .. })
-        }
-        Err(error) => {
-            println!("{id}: the result was not saved\n{error:#}");
-            true
-        }
-    };
-    // Exit code 1 means `bluff` was called wrongly. 2 means the run broke.
-    Ok(if broke {
-        ExitCode::from(2)
-    } else {
-        ExitCode::SUCCESS
-    })
 }
 
 fn load_task(path: &Path) -> Result<Task> {
@@ -115,13 +168,4 @@ fn load_task(path: &Path) -> Result<Task> {
         "task id may use only letters, digits, `-` and `_`"
     );
     Ok(task)
-}
-
-/// A new place for each run, so an earlier result is never overwritten.
-fn run_folder(task_id: &str) -> Result<PathBuf> {
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH)?;
-    Ok(PathBuf::from(format!(
-        "results/{task_id}-{}",
-        now.as_millis()
-    )))
 }

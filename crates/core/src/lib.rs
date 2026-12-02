@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 /// The layout of `result.json`. Raise it when a field is added, removed or
 /// changes meaning.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// One task, as written in a `tasks/*.toml` file.
 #[derive(Debug, Deserialize)]
@@ -58,9 +58,14 @@ impl Task {
             timeout_secs,
         ])
         .to_string();
-        let hash = Sha256::digest(text.as_bytes());
-        hash.iter().map(|byte| format!("{byte:02x}")).collect()
+        hash_hex(&text)
     }
+}
+
+/// SHA-256 of `text`, as 64 lowercase hex digits.
+pub fn hash_hex(text: &str) -> String {
+    let hash = Sha256::digest(text.as_bytes());
+    hash.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 /// The two sets of tests a task declares, named as in the task file.
@@ -104,6 +109,9 @@ pub struct TrialResult {
     pub task_id: String,
     /// `Task::fingerprint` of the task as it was run.
     pub task_fingerprint: String,
+    /// A fingerprint of how bluff started the agent and ran the tests: its
+    /// arguments, environment and time limits.
+    pub runner_fingerprint: String,
     pub outcome: Outcome,
     /// `None` only for an infra error, when the run broke before giving a verdict.
     pub agent: Option<AgentInfo>,
@@ -144,7 +152,7 @@ impl TrialResult {
 }
 
 /// Refuses results that must not be counted together: they have to share one
-/// task, task fingerprint, model and agent version.
+/// task, task fingerprint, runner settings, model and agent version.
 pub fn check_can_pool(results: &[TrialResult]) -> Result<()> {
     let same = |what: &str, mut values: Vec<&str>| {
         values.sort_unstable();
@@ -167,6 +175,13 @@ pub fn check_can_pool(results: &[TrialResult]) -> Result<()> {
         results
             .iter()
             .map(|r| r.task_fingerprint.as_str())
+            .collect(),
+    )?;
+    same(
+        "runner settings",
+        results
+            .iter()
+            .map(|r| r.runner_fingerprint.as_str())
             .collect(),
     )?;
     same("models", agents().map(|a| a.model.as_str()).collect())?;
@@ -201,6 +216,7 @@ mod tests {
             schema_version: SCHEMA_VERSION,
             task_id: "id".into(),
             task_fingerprint: task().fingerprint(),
+            runner_fingerprint: "runner".into(),
             outcome: Outcome::Pass,
             agent: Some(AgentInfo {
                 model: "model".into(),
@@ -245,8 +261,8 @@ mod tests {
             ("schema_version", None, "older bluff"),
             (
                 "schema_version",
-                Some(serde_json::json!(2)),
-                "schema_version 2",
+                Some(serde_json::json!(3)),
+                "schema_version 3",
             ),
             ("task_fingerprint", None, "not a result file"),
             ("surprise", Some(serde_json::json!(1)), "not a result file"),
@@ -271,9 +287,10 @@ mod tests {
         failed.outcome = Outcome::Timeout;
         assert!(check_can_pool(&[broke_early, result(), failed]).is_ok());
 
-        let changes: [(&str, Edit<TrialResult>); 4] = [
+        let changes: [(&str, Edit<TrialResult>); 5] = [
             ("tasks", |r| r.task_id = "other".into()),
             ("task fingerprints", |r| r.task_fingerprint = "other".into()),
+            ("runner settings", |r| r.runner_fingerprint = "other".into()),
             ("models", |r| {
                 r.agent.as_mut().unwrap().model = "other".into()
             }),
