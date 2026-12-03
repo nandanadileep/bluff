@@ -5,6 +5,7 @@ mod changes;
 mod checkout;
 mod commands;
 mod results;
+mod summary;
 mod trial;
 
 use std::path::Path;
@@ -12,7 +13,7 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
+use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, check_can_pool, hash_hex};
 
 use trial::Graded;
 
@@ -21,7 +22,10 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args = args::parse(&args)?;
+    let args = match args::parse(&args)? {
+        args::Command::Run(args) => args,
+        args::Command::Summary(folder) => return show_summary(&folder),
+    };
     let task = load_task(&args.task)?;
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
@@ -33,6 +37,19 @@ fn main() -> Result<ExitCode> {
             ExitCode::from(2)
         }
     })
+}
+
+/// Prints the summary of the runs saved in `folder`. It runs nothing.
+fn show_summary(folder: &Path) -> Result<ExitCode> {
+    let results = batch::load(folder)?;
+    ensure!(
+        !results.is_empty(),
+        "no saved results in {}",
+        folder.display()
+    );
+    check_can_pool(&results).context("the results in this folder do not belong together")?;
+    print!("{}", summary::render(&results));
+    Ok(ExitCode::SUCCESS)
 }
 
 fn run_batch(task: &Task, trials: usize, max_usd: Option<f64>) -> Result<ExitCode> {

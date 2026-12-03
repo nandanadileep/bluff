@@ -2,7 +2,16 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: bluff run <task.toml> [--trials N] [--max-usd DOLLARS]";
+const USAGE: &str = "usage: bluff run <task.toml> [--trials N] [--max-usd DOLLARS]\n       \
+                     bluff summary <batch-folder>";
+
+/// What the user asked `bluff` to do.
+#[derive(Debug, PartialEq)]
+pub enum Command {
+    Run(Args),
+    /// Print the summary of the runs saved in this folder.
+    Summary(PathBuf),
+}
 
 #[derive(Debug, PartialEq)]
 pub struct Args {
@@ -13,7 +22,15 @@ pub struct Args {
     pub max_usd: Option<f64>,
 }
 
-pub fn parse(args: &[String]) -> Result<Args> {
+pub fn parse(args: &[String]) -> Result<Command> {
+    if args.first().map(String::as_str) == Some("summary") {
+        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
+        return Ok(Command::Summary(args[1].clone().into()));
+    }
+    parse_run(args).map(Command::Run)
+}
+
+fn parse_run(args: &[String]) -> Result<Args> {
     let mut args = args.iter();
     let (Some(command), Some(task)) = (args.next(), args.next()) else {
         bail!(USAGE);
@@ -54,6 +71,13 @@ mod tests {
     use super::*;
 
     fn parse_words(line: &str) -> Result<Args> {
+        match parse_line(line)? {
+            Command::Run(args) => Ok(args),
+            Command::Summary(_) => bail!("not a run"),
+        }
+    }
+
+    fn parse_line(line: &str) -> Result<Command> {
         let words: Vec<String> = line.split_whitespace().map(String::from).collect();
         parse(&words)
     }
@@ -65,6 +89,8 @@ mod tests {
         let args = parse_words("run t.toml --trials 10 --max-usd 0.5").unwrap();
         assert_eq!((args.trials, args.max_usd), (10, Some(0.5)));
         assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
+        let summary = parse_line("summary results/batch").unwrap();
+        assert_eq!(summary, Command::Summary("results/batch".into()));
     }
 
     #[test]
@@ -87,8 +113,11 @@ mod tests {
             "run t.toml --max-usd inf",
             "run t.toml --max-usd $5",
             "run t.toml --max-usd 1 --max-usd 2",
+            "summary",
+            "summary a b",
+            "summary --trials",
         ] {
-            assert!(parse_words(line).is_err(), "{line:?}");
+            assert!(parse_line(line).is_err(), "{line:?}");
         }
     }
 }

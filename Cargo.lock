@@ -54,6 +54,7 @@ dependencies = [
  "anyhow",
  "bluff-core",
  "ctrlc",
+ "evalstats",
  "rustix",
  "serde_json",
  "tempfile",
