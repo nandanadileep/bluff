@@ -8,7 +8,7 @@ mod results;
 mod summary;
 mod trial;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
@@ -25,19 +25,32 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args = match args::parse(&args)? {
-        args::Command::Run(args) => args,
+    let (task_path, configs, trials, max_usd) = match args::parse(&args)? {
         args::Command::Summary(folder) => return show_summary(&folder),
+        args::Command::Run(args) => {
+            let config = match &args.config {
+                Some(path) => load_config(path)?,
+                None => Config::default(),
+            };
+            (args.task, vec![config], args.trials, args.max_usd)
+        }
+        args::Command::Compare(args) => {
+            let first = load_config(&args.first)?;
+            let second = load_config(&args.second)?;
+            // The id names each config's folder.
+            ensure!(
+                first.id != second.id,
+                "the two configs must have different ids, both are `{}`",
+                first.id
+            );
+            (args.task, vec![first, second], args.trials, args.max_usd)
+        }
     };
-    let task = load_task(&args.task)?;
-    let config = match &args.config {
-        Some(path) => load_config(path)?,
-        None => Config::default(),
-    };
+    let task = load_task(&task_path)?;
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
     // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
-    Ok(match run_batch(&task, &config, args.trials, args.max_usd) {
+    Ok(match run_batches(&task, &configs, trials, max_usd) {
         Ok(code) => code,
         Err(error) => {
             println!("{}: {error:#}", task.id);
@@ -59,25 +72,40 @@ fn show_summary(folder: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_batch(
+/// Runs the task under each config until every one has `trials` results. With
+/// two configs the runs take turns.
+fn run_batches(
     task: &Task,
-    config: &Config,
+    configs: &[Config],
     trials: usize,
     max_usd: Option<f64>,
 ) -> Result<ExitCode> {
     let claude = Path::new("claude");
     let version = agent::installed_version(claude)?;
     let task_fingerprint = task.fingerprint();
-    let runner_fingerprint = hash_hex(&format!(
-        "{}\ncommand limit {}s",
-        agent::settings_text(config),
-        COMMAND_LIMIT.as_secs()
-    ));
-    let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
-    let name = format!("{}-{}", task.id, config.id);
-    let folder = batch::folder_for(Path::new("results"), &name, &key, &version);
+    let runner_fingerprints: Vec<String> = configs
+        .iter()
+        .map(|config| {
+            hash_hex(&format!(
+                "{}\ncommand limit {}s",
+                agent::settings_text(config),
+                COMMAND_LIMIT.as_secs()
+            ))
+        })
+        .collect();
+    let folders: Vec<PathBuf> = configs
+        .iter()
+        .zip(&runner_fingerprints)
+        .map(|(config, runner_fingerprint)| {
+            let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
+            let name = format!("{}-{}", task.id, config.id);
+            batch::folder_for(Path::new("results"), &name, &key, &version)
+        })
+        .collect();
     let id = &task.id;
-    println!("{id}: batch in {}", folder.display());
+    for folder in &folders {
+        println!("{id}: batch in {}", folder.display());
+    }
     if let Some(max_usd) = max_usd {
         println!(
             "{id}: spending limit ${max_usd} for this command, checked between runs, \
@@ -90,12 +118,13 @@ fn run_batch(
         unknown_run_usd: agent::MAX_RUN_USD,
     });
 
-    let report = batch::run(&folder, trials, limit, |run| {
+    let folder_paths: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    let report = batch::run_many(&folder_paths, trials, limit, |index, run| {
         let result = one_run(
             task,
-            config,
+            &configs[index],
             &task_fingerprint,
-            &runner_fingerprint,
+            &runner_fingerprints[index],
             claude,
             run,
         )?;
@@ -111,11 +140,13 @@ fn run_batch(
         Ok(result)
     })?;
 
-    println!(
-        "{id}: {} of {trials} runs saved in {}",
-        report.results.len(),
-        folder.display()
-    );
+    for (folder, results) in folders.iter().zip(&report.results) {
+        println!(
+            "{id}: {} of {trials} runs saved in {}",
+            results.len(),
+            folder.display()
+        );
+    }
     if let Some(max_usd) = max_usd {
         println!(
             "{id}: spent about ${:.4} of ${max_usd} (Claude Code's estimates)",
@@ -130,9 +161,15 @@ fn run_batch(
         println!("{id}: stopped at the spending limit, run the command again to continue");
         return Ok(ExitCode::from(3));
     }
-    let broke = report.results[report.already_saved..]
+    let broke = report
+        .results
         .iter()
-        .any(|result| matches!(result.outcome, Outcome::InfraError { .. }));
+        .zip(&report.already_saved)
+        .any(|(results, saved)| {
+            results[*saved..]
+                .iter()
+                .any(|result| matches!(result.outcome, Outcome::InfraError { .. }))
+        });
     Ok(if broke {
         ExitCode::from(2)
     } else {

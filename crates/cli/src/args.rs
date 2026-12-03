@@ -4,14 +4,28 @@ use anyhow::{Context, Result, bail, ensure};
 
 const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--trials N] \
                      [--max-usd DOLLARS]\n       \
+                     bluff compare <task.toml> <first-config.toml> <second-config.toml> \
+                     --trials N [--max-usd DOLLARS]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
 #[derive(Debug, PartialEq)]
 pub enum Command {
     Run(Args),
+    /// Run one task under two configs, taking turns, and compare them.
+    Compare(CompareArgs),
     /// Print the summary of the runs saved in this folder.
     Summary(PathBuf),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct CompareArgs {
+    pub task: PathBuf,
+    pub first: PathBuf,
+    pub second: PathBuf,
+    /// How many runs each config holds in total, counting ones saved earlier.
+    pub trials: usize,
+    pub max_usd: Option<f64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -30,17 +44,54 @@ pub fn parse(args: &[String]) -> Result<Command> {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
         return Ok(Command::Summary(args[1].clone().into()));
     }
+    if args.first().map(String::as_str) == Some("compare") {
+        return parse_compare(args).map(Command::Compare);
+    }
     parse_run(args).map(Command::Run)
 }
 
+fn parse_compare(args: &[String]) -> Result<CompareArgs> {
+    ensure!(
+        args.len() >= 4 && args[1..4].iter().all(|word| !word.starts_with("--")),
+        "{USAGE}"
+    );
+    let flags = parse_flags(&args[4..], false)?;
+    Ok(CompareArgs {
+        task: args[1].clone().into(),
+        first: args[2].clone().into(),
+        second: args[3].clone().into(),
+        // One run each says nothing, so there is no default.
+        trials: flags
+            .trials
+            .context("--trials is needed: how many runs each config gets")?,
+        max_usd: flags.max_usd,
+    })
+}
+
 fn parse_run(args: &[String]) -> Result<Args> {
-    let mut args = args.iter();
-    let (Some(command), Some(task)) = (args.next(), args.next()) else {
+    let (Some(command), Some(task)) = (args.first(), args.get(1)) else {
         bail!(USAGE);
     };
     ensure!(command == "run", "unknown command `{command}`, {USAGE}");
     ensure!(!task.starts_with("--"), "{USAGE}");
+    let flags = parse_flags(&args[2..], true)?;
+    Ok(Args {
+        task: task.into(),
+        config: flags.config,
+        trials: flags.trials.unwrap_or(1),
+        max_usd: flags.max_usd,
+    })
+}
 
+struct Flags {
+    config: Option<PathBuf>,
+    trials: Option<usize>,
+    max_usd: Option<f64>,
+}
+
+/// The `--name value` pairs after the positional words.
+fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
+    let mut args = args.iter();
     let mut config = None;
     let mut trials = None;
     let mut max_usd = None;
@@ -49,7 +100,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
             .next()
             .with_context(|| format!("{flag} needs a value, {USAGE}"))?;
         match flag.as_str() {
-            "--config" => {
+            "--config" if allow_config => {
                 ensure!(config.is_none(), "--config was given twice");
                 config = Some(PathBuf::from(value));
             }
@@ -67,10 +118,9 @@ fn parse_run(args: &[String]) -> Result<Args> {
             other => bail!("unknown option `{other}`, {USAGE}"),
         }
     }
-    Ok(Args {
-        task: task.into(),
+    Ok(Flags {
         config,
-        trials: trials.unwrap_or(1),
+        trials,
         max_usd,
     })
 }
@@ -82,7 +132,7 @@ mod tests {
     fn parse_words(line: &str) -> Result<Args> {
         match parse_line(line)? {
             Command::Run(args) => Ok(args),
-            Command::Summary(_) => bail!("not a run"),
+            _ => bail!("not a run"),
         }
     }
 
@@ -102,6 +152,27 @@ mod tests {
         assert_eq!(args.config, Some("c.toml".into()));
         let summary = parse_line("summary results/batch").unwrap();
         assert_eq!(summary, Command::Summary("results/batch".into()));
+    }
+
+    #[test]
+    fn compare_needs_two_configs_and_a_number_of_runs() {
+        let Command::Compare(args) = parse_line("compare t.toml a.toml b.toml --trials 5").unwrap()
+        else {
+            panic!("not a comparison");
+        };
+        assert_eq!(
+            (args.first, args.second, args.trials, args.max_usd),
+            ("a.toml".into(), "b.toml".into(), 5, None)
+        );
+        for line in [
+            "compare t.toml a.toml b.toml",
+            "compare t.toml a.toml --trials 5",
+            "compare t.toml a.toml b.toml --trials 0",
+            "compare t.toml a.toml b.toml --trials 5 --config c.toml",
+            "compare t.toml a.toml b.toml --trials 5 --max-usd 0",
+        ] {
+            assert!(parse_line(line).is_err(), "{line:?}");
+        }
     }
 
     #[test]

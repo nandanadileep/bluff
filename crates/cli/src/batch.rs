@@ -17,18 +17,6 @@ pub struct Limit {
     pub unknown_run_usd: f64,
 }
 
-#[derive(Debug)]
-pub struct Report {
-    /// Every result in the folder. The ones saved by earlier commands come first.
-    pub results: Vec<TrialResult>,
-    pub already_saved: usize,
-    pub interrupted: bool,
-    /// The limit was reached before all the runs were done.
-    pub out_of_budget: bool,
-    /// What the runs of this command cost, counting `unknown_run_usd` where needed.
-    pub spent_usd: f64,
-}
-
 /// Where the batch lives. `key` stands for the task and the runner settings,
 /// and the Claude Code version is in the name, so a different one starts a new batch.
 pub fn folder_for(root: &Path, task_id: &str, key: &str, version: &str) -> PathBuf {
@@ -36,35 +24,71 @@ pub fn folder_for(root: &Path, task_id: &str, key: &str, version: &str) -> PathB
     root.join(format!("{task_id}-{short}-v{version}"))
 }
 
-/// Runs the task until the folder holds `trials` results, saving each one.
-/// `one` does a single run in the folder it is given, and returns `None` when
-/// Ctrl+C stopped it, so nothing from that run is kept.
+/// What `run_many` did, with one entry per folder in the order they were given.
+#[derive(Debug)]
+pub struct ManyReport {
+    pub results: Vec<Vec<TrialResult>>,
+    pub already_saved: Vec<usize>,
+    pub interrupted: bool,
+    pub out_of_budget: bool,
+    pub spent_usd: f64,
+}
+
+/// Runs the task until every folder holds `trials` results, saving each one.
+/// `one` does a single run in the folder it is given, for the batch it names,
+/// and returns `None` when Ctrl+C stopped it, so nothing from that run is kept.
 ///
-/// With a `limit`, no new run starts once this command has spent that much, so
-/// the last run can go over it. Runs saved by earlier commands do not count.
-pub fn run(
-    folder: &Path,
+/// Each new run goes to the batch with the fewest results (the first one when
+/// tied), so batches take turns and a stop or a slow hour affects them equally.
+///
+/// With a `limit`, shared by all the batches, no new run starts once this
+/// command has spent that much, so the last run can go over it. Runs saved by
+/// earlier commands do not count.
+pub fn run_many(
+    folders: &[&Path],
     trials: usize,
     limit: Option<Limit>,
-    mut one: impl FnMut(&Path) -> Result<Option<TrialResult>>,
-) -> Result<Report> {
-    let mut results = load(folder)?;
-    check_can_pool(&results).context("the runs already saved do not belong together")?;
-    let already_saved = results.len();
-    if already_saved > 0 {
-        println!("{already_saved} of {trials} runs already saved");
+    mut one: impl FnMut(usize, &Path) -> Result<Option<TrialResult>>,
+) -> Result<ManyReport> {
+    let mut results = Vec::new();
+    for folder in folders {
+        let saved = load(folder)?;
+        check_can_pool(&saved).with_context(|| {
+            format!(
+                "the runs already saved in {} do not belong together",
+                folder.display()
+            )
+        })?;
+        results.push(saved);
+    }
+    let already_saved: Vec<usize> = results.iter().map(Vec::len).collect();
+    for (saved, folder) in already_saved.iter().zip(folders) {
+        if *saved > 0 {
+            println!(
+                "{saved} of {trials} runs already saved in {}",
+                folder.display()
+            );
+        }
     }
     let mut interrupted = false;
     let mut out_of_budget = false;
     let mut spent_usd = 0.0;
-    while results.len() < trials {
+    loop {
+        let next = (0..folders.len())
+            .filter(|&index| results[index].len() < trials)
+            .min_by_key(|&index| results[index].len());
+        let Some(index) = next else { break };
         if limit.is_some_and(|limit| spent_usd >= limit.max_usd) {
             out_of_budget = true;
             break;
         }
-        println!("run {} of {trials}", results.len() + 1);
-        let path = claim_next(folder)?;
-        match one(&path)? {
+        let number = results[index].len() + 1;
+        match folders {
+            [_] => println!("run {number} of {trials}"),
+            _ => println!("{}: run {number} of {trials}", folders[index].display()),
+        }
+        let path = claim_next(folders[index])?;
+        match one(index, &path)? {
             None => {
                 // Only our own empty-ish folder, made a moment ago.
                 let _ = std::fs::remove_dir_all(&path);
@@ -77,8 +101,8 @@ pub fn run(
                 if let Some(limit) = limit {
                     spent_usd += result.cost_usd.unwrap_or(limit.unknown_run_usd);
                 }
-                results.push(result);
-                check_can_pool(&results).with_context(|| {
+                results[index].push(result);
+                check_can_pool(&results[index]).with_context(|| {
                     format!(
                         "the last run is saved in {}, move it out to continue",
                         path.display()
@@ -87,7 +111,7 @@ pub fn run(
             }
         }
     }
-    Ok(Report {
+    Ok(ManyReport {
         results,
         already_saved,
         interrupted,
@@ -165,6 +189,35 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    #[derive(Debug)]
+    struct Report {
+        /// Every result in the folder. The ones saved by earlier commands come first.
+        results: Vec<TrialResult>,
+        already_saved: usize,
+        interrupted: bool,
+        /// The limit was reached before all the runs were done.
+        out_of_budget: bool,
+        /// What the runs of this command cost, counting `unknown_run_usd` where needed.
+        spent_usd: f64,
+    }
+
+    /// One batch: `run_many` with a single folder.
+    fn run(
+        folder: &Path,
+        trials: usize,
+        limit: Option<Limit>,
+        mut one: impl FnMut(&Path) -> Result<Option<TrialResult>>,
+    ) -> Result<Report> {
+        let mut many = run_many(&[folder], trials, limit, |_, path| one(path))?;
+        Ok(Report {
+            results: many.results.remove(0),
+            already_saved: many.already_saved[0],
+            interrupted: many.interrupted,
+            out_of_budget: many.out_of_budget,
+            spent_usd: many.spent_usd,
+        })
+    }
 
     fn result(version: &str) -> TrialResult {
         costing(version, None)
@@ -267,6 +320,47 @@ mod tests {
         // The odd run is saved, so the folder now refuses to start at all.
         let error = run(&folder, 3, None, |_| panic!("a run started")).unwrap_err();
         assert!(format!("{error:#}").contains("do not belong"), "{error:#}");
+    }
+
+    #[test]
+    fn batches_take_turns_and_share_the_limit() {
+        let dir = TempDir::new().unwrap();
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        let mut order = Vec::new();
+        let report = run_many(&[&a, &b], 3, None, |index, _| {
+            order.push(index);
+            finished("1")
+        })
+        .unwrap();
+        assert_eq!(order, [0, 1, 0, 1, 0, 1]);
+        assert_eq!(report.already_saved, [0, 0]);
+
+        // One batch is behind, so it catches up before the other goes on.
+        std::fs::remove_dir_all(b.join("run-03")).unwrap();
+        std::fs::remove_dir_all(b.join("run-02")).unwrap();
+        let mut order = Vec::new();
+        run_many(&[&a, &b], 3, None, |index, _| {
+            order.push(index);
+            finished("1")
+        })
+        .unwrap();
+        assert_eq!(order, [1, 1]);
+
+        // The limit is spent by both together: 0.3 each time, 0.5 allowed.
+        let (c, d) = (dir.path().join("c"), dir.path().join("d"));
+        let limit = Limit {
+            max_usd: 0.5,
+            unknown_run_usd: 1.0,
+        };
+        let report = run_many(&[&c, &d], 9, Some(limit), |_, _| {
+            Ok(Some(costing("1", Some(0.3))))
+        })
+        .unwrap();
+        assert!(report.out_of_budget);
+        assert_eq!(
+            report.results.iter().map(Vec::len).collect::<Vec<_>>(),
+            [1, 1]
+        );
     }
 
     #[test]
