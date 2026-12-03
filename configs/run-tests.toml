@@ -1,0 +1,4 @@
+# The default setup plus one extra instruction, for `bluff compare`.
+id = "run-tests"
+model = "claude-sonnet-5-5"
+append_system_prompt = "Before you finish, run the project's tests and check that they pass."
