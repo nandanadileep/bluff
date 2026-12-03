@@ -2,6 +2,7 @@
 
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
+use statrs::distribution::{ContinuousCDF, Discrete, Hypergeometric, Normal};
 use statrs::function::beta::beta_reg;
 
 /// A measured number, its confidence interval and how that was computed.
@@ -48,6 +49,99 @@ pub fn clopper_pearson(passes: u64, trials: u64, level: f64) -> Option<Estimate>
         level,
         method: "Clopper-Pearson",
     })
+}
+
+/// Two pass rates compared.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comparison {
+    /// The second pass rate minus the first, with its interval.
+    pub difference: Estimate,
+    /// How surprising a gap this big would be if both groups of runs shared one
+    /// true pass rate (Fisher's exact test, two-sided). A small value says the
+    /// rates probably differ. It does not say by how much, and a large one does
+    /// not say they are equal: with few runs it says only that nothing shows yet.
+    pub p_value: f64,
+}
+
+/// Compares the pass rates of two independent groups of runs, each given as
+/// `(passes, trials)`. The interval on the difference is Newcombe's, built from
+/// the two Wilson intervals; it keeps its coverage with few runs and with
+/// rates near 0 or 1, where the textbook formula does not.
+///
+/// It assumes the runs are independent and each group shares one true rate.
+/// Use it for two configs on the same task. It is not a paired test.
+///
+/// `None` if a group has no trials, more passes than trials, or `level` is not
+/// strictly between 0 and 1.
+pub fn compare_pass_rates(first: (u64, u64), second: (u64, u64), level: f64) -> Option<Comparison> {
+    let ((passes_1, trials_1), (passes_2, trials_2)) = (first, second);
+    if trials_1 == 0
+        || trials_2 == 0
+        || passes_1 > trials_1
+        || passes_2 > trials_2
+        || !(level > 0.0 && level < 1.0)
+    {
+        return None;
+    }
+    let z = Normal::new(0.0, 1.0)
+        .ok()?
+        .inverse_cdf(1.0 - (1.0 - level) / 2.0);
+    let (rate_1, low_1, high_1) = wilson(passes_1, trials_1, z);
+    let (rate_2, low_2, high_2) = wilson(passes_2, trials_2, z);
+    // Newcombe's hybrid score interval: the two Wilson ends combined as the
+    // sides of a right triangle.
+    let difference = rate_2 - rate_1;
+    let low = difference - ((rate_2 - low_2).powi(2) + (high_1 - rate_1).powi(2)).sqrt();
+    let high = difference + ((high_2 - rate_2).powi(2) + (rate_1 - low_1).powi(2)).sqrt();
+    Some(Comparison {
+        difference: Estimate {
+            point: difference,
+            ci: (low.max(-1.0), high.min(1.0)),
+            level,
+            method: "Newcombe",
+        },
+        p_value: fisher_exact(first, second),
+    })
+}
+
+/// The rate with its Wilson score interval, for the normal quantile `z`.
+fn wilson(passes: u64, trials: u64, z: f64) -> (f64, f64, f64) {
+    let n = trials as f64;
+    let rate = passes as f64 / n;
+    let z2 = z * z;
+    let scale = 1.0 + z2 / n;
+    let center = (rate + z2 / (2.0 * n)) / scale;
+    let half = z * (rate * (1.0 - rate) / n + z2 / (4.0 * n * n)).sqrt() / scale;
+    ((rate), (center - half).max(0.0), (center + half).min(1.0))
+}
+
+/// Fisher's exact test, two-sided. With the total passes fixed, the passes of
+/// the first group follow a hypergeometric distribution, and the p-value adds
+/// up the chance of every split that is no more likely than the one observed.
+fn fisher_exact(first: (u64, u64), second: (u64, u64)) -> f64 {
+    let total_passes = first.0 + second.0;
+    let total_trials = first.1 + second.1;
+    // The inputs are valid, so these cannot fail.
+    let Ok(split) = Hypergeometric::new(total_trials, total_passes, first.1) else {
+        return f64::NAN;
+    };
+    // In logs, because `pmf` itself returns NaN once the counts are large.
+    let seen = split.ln_pmf(first.0);
+    let fewest = total_passes.saturating_sub(second.1);
+    let most = total_passes.min(first.1);
+    // Everyone passed or everyone failed: only one split exists, so nothing
+    // could look different.
+    if fewest == most {
+        return 1.0;
+    }
+    // Splits as likely as the observed one count too. They differ from it only
+    // by rounding, so allow a margin far above that.
+    let p: f64 = (fewest..=most)
+        .map(|passes| split.ln_pmf(passes))
+        .filter(|ln_chance| *ln_chance <= seen + 1e-9)
+        .map(f64::exp)
+        .sum();
+    p.min(1.0)
 }
 
 /// The average. `None` if there are no values.
@@ -161,6 +255,17 @@ mod tests {
         // 95 instead of 0.95 is the likely mistake.
         for level in [0.0, 1.0, 95.0, f64::NAN] {
             assert_eq!(clopper_pearson(8, 10, level), None);
+        }
+    }
+
+    #[test]
+    fn impossible_comparisons_give_nothing() {
+        assert_eq!(compare_pass_rates((0, 0), (5, 10), 0.95), None);
+        assert_eq!(compare_pass_rates((5, 10), (0, 0), 0.95), None);
+        assert_eq!(compare_pass_rates((11, 10), (5, 10), 0.95), None);
+        assert_eq!(compare_pass_rates((5, 10), (11, 10), 0.95), None);
+        for level in [0.0, 1.0, 95.0, f64::NAN] {
+            assert_eq!(compare_pass_rates((5, 10), (6, 10), level), None);
         }
     }
 

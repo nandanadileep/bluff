@@ -1,6 +1,6 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
-use evalstats::{bootstrap_mean, clopper_pearson, mean, standard_error};
+use evalstats::{bootstrap_mean, clopper_pearson, compare_pass_rates, mean, standard_error};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -62,6 +62,66 @@ fn clopper_pearson_matches_scipy() {
             estimate.point,
             case.passes as f64 / case.trials as f64,
             &format!("{name} point"),
+        );
+    }
+}
+
+#[derive(Deserialize)]
+struct CompareCase {
+    first_passes: u64,
+    first_trials: u64,
+    second_passes: u64,
+    second_trials: u64,
+    level: f64,
+    p_value: f64,
+    low: f64,
+    high: f64,
+}
+
+/// The p-value matches an exact Fisher test (which scipy agrees with wherever
+/// scipy is reliable) and the interval matches statsmodels' Newcombe interval.
+#[test]
+fn comparison_matches_scipy_and_statsmodels() {
+    let cases: Vec<CompareCase> =
+        serde_json::from_str(include_str!("golden/compare_pass_rates.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = format!(
+            "{} of {} against {} of {} at {}",
+            case.first_passes,
+            case.first_trials,
+            case.second_passes,
+            case.second_trials,
+            case.level
+        );
+        let ours = compare_pass_rates(
+            (case.first_passes, case.first_trials),
+            (case.second_passes, case.second_trials),
+            case.level,
+        )
+        .unwrap();
+        // Below 1e-300 a float is no longer exact to nine digits.
+        assert!(
+            (ours.p_value - case.p_value).abs() <= (1e-9 * case.p_value).max(1e-300),
+            "{name} p-value: we got {}, expected {}",
+            ours.p_value,
+            case.p_value
+        );
+        // Ends at exactly 0 are compared with a small absolute margin.
+        for (got, want, end) in [
+            (ours.difference.ci.0, case.low, "low"),
+            (ours.difference.ci.1, case.high, "high"),
+        ] {
+            assert!(
+                (got - want).abs() <= 1e-9,
+                "{name} {end}: we got {got}, expected {want}"
+            );
+        }
+        assert_close(
+            ours.difference.point,
+            case.second_passes as f64 / case.second_trials as f64
+                - case.first_passes as f64 / case.first_trials as f64,
+            &format!("{name} difference"),
         );
     }
 }
