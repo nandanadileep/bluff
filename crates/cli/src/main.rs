@@ -161,6 +161,18 @@ fn run_batches(
         println!("{id}: stopped at the spending limit, run the command again to continue");
         return Ok(ExitCode::from(3));
     }
+    // Only a finished comparison is printed: looking at half-done batches and
+    // stopping when the gap looks good would make the p-value meaningless.
+    if let [first, second] = configs {
+        println!();
+        print!(
+            "{}",
+            summary::render_comparison(
+                (&first.id, &report.results[0]),
+                (&second.id, &report.results[1])
+            )
+        );
+    }
     let broke = report
         .results
         .iter()
