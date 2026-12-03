@@ -7,14 +7,11 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use bluff_core::AgentInfo;
+use bluff_core::{AgentInfo, Config};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
 use crate::commands;
-
-/// Pinned, so two runs compare the same thing.
-const MODEL: &str = "claude-sonnet-5-5";
 
 /// Stops a runaway agent from spending without limit.
 pub const MAX_RUN_USD: f64 = 1.0;
@@ -34,7 +31,7 @@ const SETTINGS: &str = r#"{
 
 /// How Claude Code is started. Changing any of it can change results, so it is
 /// part of every run's fingerprint.
-fn arguments() -> Vec<String> {
+fn arguments(config: &Config) -> Vec<String> {
     let budget = format!("{MAX_RUN_USD:.2}");
     let list = [
         "--print",
@@ -42,7 +39,7 @@ fn arguments() -> Vec<String> {
         "stream-json",
         "--verbose",
         "--model",
-        MODEL,
+        &config.model,
         "--max-budget-usd",
         &budget,
         // Your own settings, memory and MCP servers stay out. The repo's stay in.
@@ -59,7 +56,12 @@ fn arguments() -> Vec<String> {
         "--settings",
         SETTINGS,
     ];
-    list.map(String::from).to_vec()
+    let mut arguments: Vec<String> = list.map(String::from).to_vec();
+    if let Some(prompt) = &config.append_system_prompt {
+        // One argument, so the text can never be read as an option.
+        arguments.push(format!("--append-system-prompt={prompt}"));
+    }
+    arguments
 }
 
 /// Set for the agent, on top of the few variables it is allowed to see.
@@ -72,12 +74,16 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 ];
 
 /// Everything above as one text, for the runner fingerprint.
-pub fn settings_text() -> String {
+pub fn settings_text(config: &Config) -> String {
     let environment: Vec<String> = ENVIRONMENT
         .iter()
         .map(|(name, value)| format!("{name}={value}"))
         .collect();
-    format!("{}\n{}", arguments().join("\0"), environment.join("\0"))
+    format!(
+        "{}\n{}",
+        arguments(config).join("\0"),
+        environment.join("\0")
+    )
 }
 
 /// Everything else in your environment is hidden from the agent.
@@ -148,6 +154,7 @@ pub fn installed_version(program: &Path) -> Result<String> {
 /// does to `trace`. An `Err` is a problem on our side, such as a failed login.
 pub fn run(
     program: &Path,
+    config: &Config,
     instruction: &str,
     work: &Path,
     trace: &Path,
@@ -165,7 +172,7 @@ pub fn run(
     input.rewind()?;
 
     let mut child = Command::new(program)
-        .args(arguments())
+        .args(arguments(config))
         .current_dir(work)
         .env_clear()
         .envs(KEPT_VARIABLES.iter().filter_map(|name| {
@@ -368,7 +375,14 @@ mod tests {
     fn run_fake(script: &str, limit: Duration) -> (TempDir, Result<AgentRun>) {
         let (dir, program) = fake(script);
         let trace = dir.path().join("results/trace.jsonl");
-        let run = run(&program, "do the task", dir.path(), &trace, limit);
+        let run = run(
+            &program,
+            &Config::default(),
+            "do the task",
+            dir.path(),
+            &trace,
+            limit,
+        );
         (dir, run)
     }
 
@@ -376,6 +390,37 @@ mod tests {
     fn reporting(result: &str) -> Result<AgentRun> {
         let script = format!("echo '{INIT}'\necho '{{\"type\":\"result\",{result}}}'");
         run_fake(&script, Duration::from_secs(10)).1
+    }
+
+    #[test]
+    fn every_config_setting_is_in_the_fingerprint_text() {
+        let base = Config::default();
+        let other_model = Config {
+            model: "other-model".into(),
+            ..base.clone()
+        };
+        let with_prompt = Config {
+            append_system_prompt: Some("Be brief.".into()),
+            ..base.clone()
+        };
+        let other_prompt = Config {
+            append_system_prompt: Some("Be thorough.".into()),
+            ..base.clone()
+        };
+        // The id is only a name, so it is not part of what was measured.
+        let renamed = Config {
+            id: "renamed".into(),
+            ..base.clone()
+        };
+        let texts = [&base, &other_model, &with_prompt, &other_prompt].map(settings_text);
+        for (i, first) in texts.iter().enumerate() {
+            for second in &texts[i + 1..] {
+                assert_ne!(first, second);
+            }
+        }
+        assert_eq!(settings_text(&base), settings_text(&renamed));
+        assert!(arguments(&with_prompt).contains(&"--append-system-prompt=Be brief.".to_string()));
+        assert!(!arguments(&base).iter().any(|a| a.contains("append")));
     }
 
     #[test]
@@ -462,7 +507,14 @@ mod tests {
     }
 
     fn run_never(program: &Path, trace: &Path) -> Result<AgentRun> {
-        run(program, "x", Path::new("."), trace, Duration::from_secs(1))
+        run(
+            program,
+            &Config::default(),
+            "x",
+            Path::new("."),
+            trace,
+            Duration::from_secs(1),
+        )
     }
 
     /// Long enough for a fake to start on a busy machine.

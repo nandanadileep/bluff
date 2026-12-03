@@ -1,0 +1,4 @@
+# The setup `bluff run` uses when no --config is given.
+id = "default"
+model = "claude-sonnet-5-5"
+# append_system_prompt = "Extra instructions for the agent."

@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: bluff run <task.toml> [--trials N] [--max-usd DOLLARS]\n       \
+const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--trials N] \
+                     [--max-usd DOLLARS]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -16,6 +17,8 @@ pub enum Command {
 #[derive(Debug, PartialEq)]
 pub struct Args {
     pub task: PathBuf,
+    /// The agent's setup. The default one when not given.
+    pub config: Option<PathBuf>,
     /// How many runs the batch holds in total, counting ones saved earlier.
     pub trials: usize,
     /// The most this command may spend before it stops starting runs.
@@ -38,6 +41,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
     ensure!(command == "run", "unknown command `{command}`, {USAGE}");
     ensure!(!task.starts_with("--"), "{USAGE}");
 
+    let mut config = None;
     let mut trials = None;
     let mut max_usd = None;
     while let Some(flag) = args.next() {
@@ -45,6 +49,10 @@ fn parse_run(args: &[String]) -> Result<Args> {
             .next()
             .with_context(|| format!("{flag} needs a value, {USAGE}"))?;
         match flag.as_str() {
+            "--config" => {
+                ensure!(config.is_none(), "--config was given twice");
+                config = Some(PathBuf::from(value));
+            }
             "--trials" => {
                 ensure!(trials.is_none(), "--trials was given twice");
                 let count = value.parse::<usize>().ok().filter(|count| *count > 0);
@@ -61,6 +69,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
     }
     Ok(Args {
         task: task.into(),
+        config,
         trials: trials.unwrap_or(1),
         max_usd,
     })
@@ -89,6 +98,8 @@ mod tests {
         let args = parse_words("run t.toml --trials 10 --max-usd 0.5").unwrap();
         assert_eq!((args.trials, args.max_usd), (10, Some(0.5)));
         assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
+        let args = parse_words("run t.toml --config c.toml").unwrap();
+        assert_eq!(args.config, Some("c.toml".into()));
         let summary = parse_line("summary results/batch").unwrap();
         assert_eq!(summary, Command::Summary("results/batch".into()));
     }
@@ -105,6 +116,8 @@ mod tests {
             "run t.toml --trials -1",
             "run t.toml --trials ten",
             "run t.toml --trials 1 --trials 2",
+            "run t.toml --config",
+            "run t.toml --config a.toml --config b.toml",
             "run t.toml --tirals 3",
             "run t.toml --max-usd",
             "run t.toml --max-usd 0",

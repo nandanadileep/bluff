@@ -13,7 +13,10 @@ use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
-use bluff_core::{Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, check_can_pool, hash_hex};
+use bluff_core::{
+    Config, Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, check_can_pool, check_id,
+    hash_hex,
+};
 
 use trial::Graded;
 
@@ -27,10 +30,14 @@ fn main() -> Result<ExitCode> {
         args::Command::Summary(folder) => return show_summary(&folder),
     };
     let task = load_task(&args.task)?;
+    let config = match &args.config {
+        Some(path) => load_config(path)?,
+        None => Config::default(),
+    };
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
     // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
-    Ok(match run_batch(&task, args.trials, args.max_usd) {
+    Ok(match run_batch(&task, &config, args.trials, args.max_usd) {
         Ok(code) => code,
         Err(error) => {
             println!("{}: {error:#}", task.id);
@@ -52,17 +59,23 @@ fn show_summary(folder: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn run_batch(task: &Task, trials: usize, max_usd: Option<f64>) -> Result<ExitCode> {
+fn run_batch(
+    task: &Task,
+    config: &Config,
+    trials: usize,
+    max_usd: Option<f64>,
+) -> Result<ExitCode> {
     let claude = Path::new("claude");
     let version = agent::installed_version(claude)?;
     let task_fingerprint = task.fingerprint();
     let runner_fingerprint = hash_hex(&format!(
         "{}\ncommand limit {}s",
-        agent::settings_text(),
+        agent::settings_text(config),
         COMMAND_LIMIT.as_secs()
     ));
     let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
-    let folder = batch::folder_for(Path::new("results"), &task.id, &key, &version);
+    let name = format!("{}-{}", task.id, config.id);
+    let folder = batch::folder_for(Path::new("results"), &name, &key, &version);
     let id = &task.id;
     println!("{id}: batch in {}", folder.display());
     if let Some(max_usd) = max_usd {
@@ -78,7 +91,14 @@ fn run_batch(task: &Task, trials: usize, max_usd: Option<f64>) -> Result<ExitCod
     });
 
     let report = batch::run(&folder, trials, limit, |run| {
-        let result = one_run(task, &task_fingerprint, &runner_fingerprint, claude, run)?;
+        let result = one_run(
+            task,
+            config,
+            &task_fingerprint,
+            &runner_fingerprint,
+            claude,
+            run,
+        )?;
         // The folder is named after `claude --version`. A run that says otherwise
         // started after an update, and must not be counted in this folder.
         if let Some(agent) = result.as_ref().and_then(|result| result.agent.as_ref()) {
@@ -124,6 +144,7 @@ fn run_batch(task: &Task, trials: usize, max_usd: Option<f64>) -> Result<ExitCod
 /// Ctrl+C stopped it.
 fn one_run(
     task: &Task,
+    config: &Config,
     task_fingerprint: &str,
     runner_fingerprint: &str,
     claude: &Path,
@@ -135,7 +156,7 @@ fn one_run(
     let mut agent = None;
     let mut cost_usd = None;
     let graded = trial::attempt(task, COMMAND_LIMIT, |work| {
-        let run = agent::run(claude, &task.instruction, work, &trace, limit)?;
+        let run = agent::run(claude, config, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;
         Ok(run.end)
@@ -197,14 +218,17 @@ fn load_task(path: &Path) -> Result<Task> {
         .with_context(|| format!("could not read task file {}", path.display()))?;
     let task: Task =
         toml::from_str(&text).with_context(|| format!("invalid task file {}", path.display()))?;
-    // The id becomes part of a folder name.
-    ensure!(
-        !task.id.is_empty()
-            && task
-                .id
-                .chars()
-                .all(|c| c.is_alphanumeric() || "-_".contains(c)),
-        "task id may use only letters, digits, `-` and `_`"
-    );
+    check_id(&task.id, "task")?;
     Ok(task)
+}
+
+fn load_config(path: &Path) -> Result<Config> {
+    let text = std::fs::read_to_string(path)
+        .with_context(|| format!("could not read config file {}", path.display()))?;
+    let config: Config =
+        toml::from_str(&text).with_context(|| format!("invalid config file {}", path.display()))?;
+    config
+        .check()
+        .with_context(|| format!("invalid config file {}", path.display()))?;
+    Ok(config)
 }

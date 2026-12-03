@@ -8,6 +8,62 @@ use sha2::{Digest, Sha256};
 /// changes meaning.
 pub const SCHEMA_VERSION: u32 = 2;
 
+/// The model used when no config file is given.
+pub const DEFAULT_MODEL: &str = "claude-sonnet-5-5";
+
+/// A name that becomes part of a folder name.
+pub fn check_id(id: &str, what: &str) -> Result<()> {
+    ensure!(
+        !id.is_empty() && id.chars().all(|c| c.is_alphanumeric() || "-_".contains(c)),
+        "{what} id may use only letters, digits, `-` and `_`"
+    );
+    Ok(())
+}
+
+/// How the agent is set up, as written in a `configs/*.toml` file. Two runs of
+/// one task under different configs are what `bluff compare` measures.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub id: String,
+    pub model: String,
+    /// Extra instructions for the agent, added to Claude Code's own. Not part of
+    /// the task, so the task stays the same.
+    #[serde(default)]
+    pub append_system_prompt: Option<String>,
+}
+
+impl Default for Config {
+    fn default() -> Config {
+        Config {
+            id: "default".into(),
+            model: DEFAULT_MODEL.into(),
+            append_system_prompt: None,
+        }
+    }
+}
+
+impl Config {
+    /// Refuses what could be misread when it is passed to Claude Code.
+    pub fn check(&self) -> Result<()> {
+        check_id(&self.id, "config")?;
+        // It is passed as a separate argument, so a leading `-` would be an option.
+        ensure!(
+            !self.model.is_empty()
+                && !self.model.starts_with('-')
+                && !self.model.contains(char::is_whitespace),
+            "model must be a model name such as `{DEFAULT_MODEL}`"
+        );
+        if let Some(prompt) = &self.append_system_prompt {
+            ensure!(
+                !prompt.trim().is_empty(),
+                "append_system_prompt is empty: leave it out instead"
+            );
+        }
+        Ok(())
+    }
+}
+
 /// One task, as written in a `tasks/*.toml` file.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -209,6 +265,29 @@ mod tests {
             protected_paths: vec!["test.py".into()],
             timeout_secs: 300,
         }
+    }
+
+    #[test]
+    fn a_config_that_could_be_misread_is_refused() {
+        assert!(Config::default().check().is_ok());
+        let change: [Edit<Config>; 7] = [
+            |c| c.id = "".into(),
+            |c| c.id = "a/b".into(),
+            |c| c.model = "".into(),
+            |c| c.model = "--dangerous".into(),
+            |c| c.model = "two words".into(),
+            |c| c.append_system_prompt = Some("  ".into()),
+            |c| c.append_system_prompt = Some("".into()),
+        ];
+        for edit in change {
+            let mut config = Config::default();
+            edit(&mut config);
+            assert!(config.check().is_err(), "{config:?}");
+        }
+        // A misspelled setting must not be quietly ignored: the run would
+        // measure something other than what was meant.
+        let typo = r#"{"id":"x","model":"m","append_system_promt":"Be brief."}"#;
+        assert!(serde_json::from_str::<Config>(typo).is_err());
     }
 
     fn result() -> TrialResult {
