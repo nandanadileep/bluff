@@ -144,6 +144,56 @@ fn fisher_exact(first: (u64, u64), second: (u64, u64)) -> f64 {
     p.min(1.0)
 }
 
+/// The chance that at least one of `k` attempts passes (pass@k), estimated from
+/// a task's `trials` runs of which `passes` passed. It is the probability that
+/// `k` runs drawn without replacement include a pass, which is unbiased where
+/// `1 - (1 - rate)^k` is not.
+///
+/// It measures what the agent can do given several tries. For a task that must
+/// work every time, use `pass_hat_k`.
+///
+/// `None` if there are no trials, more passes than trials, or `k` is 0 or more
+/// than `trials`. Average the values of many tasks with `mean`.
+pub fn pass_at_k(passes: u64, trials: u64, k: u64) -> Option<f64> {
+    if !valid_counts(passes, trials, k) {
+        return None;
+    }
+    let fails = trials - passes;
+    // Fewer fails than k: any k runs include a pass.
+    if fails < k {
+        return Some(1.0);
+    }
+    // 1 minus the chance that all k drawn runs are fails, as a product of
+    // `1 - k / i` over `i` from fails + 1 to trials. In logs, so a rate near 0
+    // keeps its digits.
+    let log_all_fail: f64 = (fails + 1..=trials)
+        .map(|i| (-(k as f64) / i as f64).ln_1p())
+        .sum();
+    Some(-log_all_fail.exp_m1())
+}
+
+/// The chance that all `k` attempts pass (pass^k), estimated like `pass_at_k`:
+/// the probability that `k` runs drawn without replacement all passed. It
+/// measures consistency, which is what a task that must work every time needs.
+///
+/// `None` in the same cases as `pass_at_k`.
+pub fn pass_hat_k(passes: u64, trials: u64, k: u64) -> Option<f64> {
+    if !valid_counts(passes, trials, k) {
+        return None;
+    }
+    // (c / n) * ((c - 1) / (n - 1)) * ... for k factors. It reaches 0 when
+    // there are fewer passes than k.
+    let chance = (0..k).map(|i| {
+        let left = passes.saturating_sub(i) as f64;
+        left / (trials - i) as f64
+    });
+    Some(chance.product())
+}
+
+fn valid_counts(passes: u64, trials: u64, k: u64) -> bool {
+    trials > 0 && passes <= trials && k >= 1 && k <= trials
+}
+
 /// The average. `None` if there are no values.
 pub fn mean(values: &[f64]) -> Option<f64> {
     if values.is_empty() {
@@ -266,6 +316,14 @@ mod tests {
         assert_eq!(compare_pass_rates((5, 10), (11, 10), 0.95), None);
         for level in [0.0, 1.0, 95.0, f64::NAN] {
             assert_eq!(compare_pass_rates((5, 10), (6, 10), level), None);
+        }
+    }
+
+    #[test]
+    fn impossible_pass_at_k_gives_nothing() {
+        for (passes, trials, k) in [(0, 0, 1), (11, 10, 1), (5, 10, 0), (5, 10, 11)] {
+            assert_eq!(pass_at_k(passes, trials, k), None);
+            assert_eq!(pass_hat_k(passes, trials, k), None);
         }
     }
 

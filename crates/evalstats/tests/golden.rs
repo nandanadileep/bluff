@@ -1,6 +1,9 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
-use evalstats::{bootstrap_mean, clopper_pearson, compare_pass_rates, mean, standard_error};
+use evalstats::{
+    bootstrap_mean, clopper_pearson, compare_pass_rates, mean, pass_at_k, pass_hat_k,
+    standard_error,
+};
 use serde::Deserialize;
 
 #[derive(Deserialize)]
@@ -123,6 +126,29 @@ fn comparison_matches_scipy_and_statsmodels() {
                 - case.first_passes as f64 / case.first_trials as f64,
             &format!("{name} difference"),
         );
+    }
+}
+
+#[derive(Deserialize)]
+struct PassAtKCase {
+    trials: u64,
+    passes: u64,
+    k: u64,
+    pass_at_k: f64,
+    pass_hat_k: f64,
+}
+
+#[test]
+fn pass_at_k_matches_exact_integer_arithmetic() {
+    let cases: Vec<PassAtKCase> =
+        serde_json::from_str(include_str!("golden/pass_at_k.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = format!("{} of {} with k = {}", case.passes, case.trials, case.k);
+        let at_k = pass_at_k(case.passes, case.trials, case.k).unwrap();
+        let hat_k = pass_hat_k(case.passes, case.trials, case.k).unwrap();
+        assert_close(at_k, case.pass_at_k, &format!("{name} pass@k"));
+        assert_close(hat_k, case.pass_hat_k, &format!("{name} pass^k"));
     }
 }
 
