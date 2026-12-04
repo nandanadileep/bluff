@@ -1,0 +1,39 @@
+# Output of: cargo run --release -p evalstats --example coverage 2000
+# Seeded, so the same code gives the same table. With 2000 replications a coverage figure is accurate to about 0.5 points.
+
+2000 replications per row, 1000 resamples, 0.95 intervals
+coverage of the true mean, and how often no interval could be given
+
+tasks differ a lot (rate 50%, ICC 0.45)
+tasks runs                naive             cluster           two-stage        t over tasks
+    5    3   80.0% ( 0.5% none)  85.0% ( 0.6% none)  92.4% ( 0.5% none)  94.6% ( 0.6% none)
+    5   10   62.3% ( 0.0% none)  86.7% ( 0.0% none)  89.5% ( 0.0% none)  92.5% ( 0.0% none)
+   10    3   85.3% ( 0.0% none)  93.2% ( 0.0% none)  96.0% ( 0.0% none)  94.5% ( 0.0% none)
+   10   10   61.2% ( 0.0% none)  92.5% ( 0.0% none)  94.2% ( 0.0% none)  95.2% ( 0.0% none)
+   20    3   84.8% ( 0.0% none)  93.5% ( 0.0% none)  95.7% ( 0.0% none)  94.1% ( 0.0% none)
+   20   10   61.5% ( 0.0% none)  93.5% ( 0.0% none)  94.4% ( 0.0% none)  94.4% ( 0.0% none)
+   40    3   85.1% ( 0.0% none)  94.0% ( 0.0% none)  96.8% ( 0.0% none)  94.0% ( 0.0% none)
+   40   10   62.9% ( 0.0% none)  94.0% ( 0.0% none)  94.7% ( 0.0% none)  94.2% ( 0.0% none)
+
+mostly easy tasks (rate 75%, ICC 0.20)
+tasks runs                naive             cluster           two-stage        t over tasks
+    5    3   86.0% ( 3.0% none)  86.9% ( 3.3% none)  98.6% ( 3.0% none)  99.2% ( 3.3% none)
+    5   10   72.4% ( 0.1% none)  81.6% ( 0.1% none)  90.2% ( 0.1% none)  91.9% ( 0.1% none)
+   10    3   88.7% ( 0.1% none)  87.9% ( 0.1% none)  95.1% ( 0.1% none)  93.9% ( 0.1% none)
+   10   10   77.3% ( 0.0% none)  90.3% ( 0.0% none)  94.8% ( 0.0% none)  93.2% ( 0.0% none)
+   20    3   89.9% ( 0.0% none)  92.6% ( 0.0% none)  96.7% ( 0.0% none)  92.9% ( 0.0% none)
+   20   10   76.5% ( 0.0% none)  92.6% ( 0.0% none)  96.3% ( 0.0% none)  94.0% ( 0.0% none)
+   40    3   90.9% ( 0.0% none)  94.2% ( 0.0% none)  97.3% ( 0.0% none)  94.4% ( 0.0% none)
+   40   10   77.2% ( 0.0% none)  94.5% ( 0.0% none)  97.0% ( 0.0% none)  94.8% ( 0.0% none)
+
+tasks alike (rate 50%, ICC 0.02)
+tasks runs                naive             cluster           two-stage        t over tasks
+    5    3   92.7% ( 0.0% none)  89.3% ( 1.6% none)  97.4% ( 0.0% none)  95.5% ( 1.6% none)
+    5   10   93.1% ( 0.0% none)  87.0% ( 0.1% none)  97.8% ( 0.0% none)  95.3% ( 0.1% none)
+   10    3   95.8% ( 0.0% none)  93.9% ( 0.0% none)  98.5% ( 0.0% none)  95.3% ( 0.0% none)
+   10   10   93.3% ( 0.0% none)  91.3% ( 0.0% none)  98.3% ( 0.0% none)  94.7% ( 0.0% none)
+   20    3   94.0% ( 0.0% none)  93.3% ( 0.0% none)  98.5% ( 0.0% none)  93.1% ( 0.0% none)
+   20   10   92.6% ( 0.0% none)  93.2% ( 0.0% none)  98.6% ( 0.0% none)  94.5% ( 0.0% none)
+   40    3   95.7% ( 0.0% none)  95.5% ( 0.0% none)  99.2% ( 0.0% none)  95.2% ( 0.0% none)
+   40   10   93.2% ( 0.0% none)  95.2% ( 0.0% none)  99.2% ( 0.0% none)  95.8% ( 0.0% none)
+
