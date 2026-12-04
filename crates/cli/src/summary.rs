@@ -1,7 +1,10 @@
 //! The text `bluff summary` prints for a batch of saved runs.
 
 use bluff_core::{Outcome, TestGroup, TrialResult};
-use evalstats::{clopper_pearson, compare_pass_rates, standard_error};
+use evalstats::{
+    TaskBootstrap, clopper_pearson, compare_pass_rates, compare_tasks, intraclass_correlation,
+    mean, pass_at_k, pass_hat_k, standard_error, task_bootstrap,
+};
 
 /// How sure the interval says it is.
 const LEVEL: f64 = 0.95;
@@ -169,8 +172,15 @@ pub fn render_comparison(first: (&str, &[TrialResult]), second: (&str, &[TrialRe
         "p-value (Fisher exact test, two-sided): {:.3}",
         comparison.p_value
     ));
-    // The reading follows the interval, which says how big the gap may be.
-    lines.push(if low > 0.0 || high < 0.0 {
+    lines.push(reading(low, high));
+    lines.push("This is one task. It says nothing about other tasks.".into());
+    lines.join("\n") + "\n"
+}
+
+/// What an interval on the difference, in percentage points, means. It follows
+/// the interval, which says how big the gap may be.
+fn reading(low: f64, high: f64) -> String {
+    if low > 0.0 || high < 0.0 {
         format!(
             "reading: the interval leaves out 0, so the runs point to a real difference \
              of somewhere between {low:+.1} and {high:+.1} points"
@@ -181,8 +191,195 @@ pub fn render_comparison(first: (&str, &[TrialResult]), second: (&str, &[TrialRe
              from luck. Anything from {low:+.1} to {high:+.1} points fits them. \
              Seeing a smaller gap takes more runs"
         )
-    });
-    lines.push("This is one task. It says nothing about other tasks.".into());
+    }
+}
+
+/// How many bootstrap resamples and sign flips the suite comparison uses.
+const RESAMPLES: usize = 10_000;
+
+/// Fixed, so the same results always print the same numbers.
+const SEED: u64 = 1;
+
+/// With fewer tasks than this, the intervals cover the true value less often
+/// than they promise (see `crates/evalstats/examples/coverage-results.txt`).
+const FEWEST_TASKS: usize = 10;
+
+/// One task's runs under the two configs.
+pub struct TaskRuns<'a> {
+    pub id: &'a str,
+    pub first: &'a [TrialResult],
+    pub second: &'a [TrialResult],
+}
+
+/// Two configs compared over several tasks, each run under both. The difference
+/// is the second minus the first, averaged over tasks, so a task with many
+/// runs does not count for more than one with few.
+pub fn render_suite_comparison(first_name: &str, second_name: &str, tasks: &[TaskRuns]) -> String {
+    // (id, (passes, counted) under the first config, the same under the second)
+    let mut rows = Vec::new();
+    let mut left_out = Vec::new();
+    for task in tasks {
+        let (first, second) = (Counts::of(task.first), Counts::of(task.second));
+        if first.counted() == 0 || second.counted() == 0 {
+            left_out.push(task.id);
+        } else {
+            rows.push((
+                task.id,
+                (first.passes, first.counted()),
+                (second.passes, second.counted()),
+            ));
+        }
+    }
+    let mut lines = vec![format!("comparison over {} tasks", rows.len())];
+    if !left_out.is_empty() {
+        lines.push(format!(
+            "left out, no counted run under one of the configs: {}",
+            left_out.join(", ")
+        ));
+    }
+    if rows.len() < 2 {
+        lines.push("no comparison: it needs at least 2 tasks with counted runs under both".into());
+        return lines.join("\n") + "\n";
+    }
+    let width = rows.iter().map(|row| row.0.len()).max().unwrap_or(0);
+    for (id, first, second) in &rows {
+        lines.push(format!(
+            "  {id:<width$}  first {} of {}, second {} of {}",
+            first.0, first.1, second.0, second.1
+        ));
+    }
+
+    let first: Vec<(u64, u64)> = rows.iter().map(|row| row.1).collect();
+    let second: Vec<(u64, u64)> = rows.iter().map(|row| row.2).collect();
+    // The intervals and the ICC need the same number of counted runs everywhere.
+    let runs = first[0].1;
+    let same_runs = first
+        .iter()
+        .chain(&second)
+        .all(|&(_, counted)| counted == runs);
+    for (label, name, counts) in [
+        ("first", first_name, &first),
+        ("second", second_name, &second),
+    ] {
+        let rates: Vec<f64> = counts.iter().map(|&(p, n)| p as f64 / n as f64).collect();
+        let rate = 100.0 * mean(&rates).unwrap_or(0.0);
+        let interval = same_runs
+            .then(|| task_bootstrap(counts, TaskBootstrap::TwoStage, RESAMPLES, SEED, LEVEL))
+            .flatten();
+        lines.push(match interval {
+            Some(interval) => format!(
+                "{label} ({name}): mean pass rate over tasks {rate:.1}%, {:.0}% interval \
+                 {:.1}% to {:.1}% ({})",
+                100.0 * interval.level,
+                100.0 * interval.ci.0,
+                100.0 * interval.ci.1,
+                interval.method
+            ),
+            None if same_runs => format!(
+                "{label} ({name}): mean pass rate over tasks {rate:.1}%, no interval: \
+                 every run gave the same result, which an interval cannot describe"
+            ),
+            None => format!("{label} ({name}): mean pass rate over tasks {rate:.1}%, no interval"),
+        });
+    }
+    if !same_runs {
+        lines.push(
+            "no per-config intervals, ICC or pass@k: the tasks have different numbers of \
+             counted runs. That comes from infra errors, or from an earlier command with \
+             a different --trials. To redo an infra error, delete its run folder and run \
+             the command again"
+                .into(),
+        );
+    }
+
+    match compare_tasks(&first, &second, RESAMPLES, SEED, LEVEL) {
+        Some(comparison) => {
+            let difference = &comparison.difference;
+            let (low, high) = (100.0 * difference.ci.0, 100.0 * difference.ci.1);
+            lines.push(format!(
+                "difference, second minus first, averaged over tasks: {:+.1} percentage points",
+                100.0 * difference.point
+            ));
+            lines.push(format!(
+                "{:.0}% interval ({}): {low:+.1} to {high:+.1} percentage points",
+                100.0 * difference.level,
+                difference.method
+            ));
+            lines.push(format!(
+                "p-value (sign-flip permutation test over tasks): {:.3}",
+                comparison.p_value
+            ));
+            lines.push(reading(low, high));
+        }
+        None => lines.push(
+            "no paired comparison: every task changed by the same amount, so there is \
+             no spread between tasks to measure"
+                .into(),
+        ),
+    }
+
+    if same_runs && runs >= 2 {
+        let iccs = [&first, &second].map(|counts| intraclass_correlation(counts));
+        let show = |icc: Option<f64>| icc.map_or("n/a".to_string(), |icc| format!("{icc:.2}"));
+        lines.push(format!(
+            "ICC (how much of the run-to-run variation is tasks differing): first {}, second {}",
+            show(iccs[0]),
+            show(iccs[1])
+        ));
+        let known: Vec<f64> = iccs.into_iter().flatten().collect();
+        if let Some(icc) = mean(&known) {
+            lines.push(
+                if icc >= 0.3 {
+                    "ICC reading: tasks differ more than a task's runs do, so more tasks help \
+                     more than more runs"
+                } else if icc < 0.1 {
+                    "ICC reading: a task's runs vary more than tasks differ, so more runs \
+                     of the same tasks help"
+                } else {
+                    "ICC reading: both matter, so add both tasks and runs"
+                }
+                .into(),
+            );
+        }
+        let at_k = |counts: &[(u64, u64)], per_task: fn(u64, u64, u64) -> Option<f64>| {
+            let values: Vec<f64> = counts
+                .iter()
+                .filter_map(|&(p, n)| per_task(p, n, runs))
+                .collect();
+            100.0 * mean(&values).unwrap_or(0.0)
+        };
+        lines.push(format!(
+            "with {runs} runs per task: at least one passes (pass@{runs}) first {:.1}%, \
+             second {:.1}%; all pass (pass^{runs}) first {:.1}%, second {:.1}%",
+            at_k(&first, pass_at_k),
+            at_k(&second, pass_at_k),
+            at_k(&first, pass_hat_k),
+            at_k(&second, pass_hat_k),
+        ));
+    }
+
+    // Flipping the sign of every task's difference is one of 2^tasks ways, and
+    // the real arrangement and its mirror image are the only two as extreme as
+    // each other when all tasks went the same way.
+    let smallest_p_value = 2.0 / 2f64.powi(rows.len() as i32);
+    if smallest_p_value > 0.05 {
+        lines.push(format!(
+            "with {} tasks the smallest p-value this test can give is {smallest_p_value:.3}",
+            rows.len()
+        ));
+    }
+    if rows.len() < FEWEST_TASKS {
+        lines.push(format!(
+            "caution: with fewer than {FEWEST_TASKS} tasks, intervals like these cover the true \
+             value less often than the {:.0}% promised in simulations, so read them as optimistic",
+            100.0 * LEVEL
+        ));
+    }
+    lines.push(
+        "The intervals treat these tasks as a sample of tasks like them, and say nothing \
+         about tasks of a different kind."
+            .into(),
+    );
     lines.join("\n") + "\n"
 }
 
@@ -242,6 +439,102 @@ mod tests {
         let text = render_comparison(("a", &batch(0, 10)), ("b", &batch(10, 0)));
         assert!(text.contains("second minus first: +100.0"), "{text}");
         assert!(text.contains("the interval leaves out 0"), "{text}");
+    }
+
+    #[test]
+    fn a_suite_comparison_averages_tasks_and_names_the_direction() {
+        let batch = |passes: usize, fails: usize| {
+            let mut results = many(passes, || Outcome::Pass);
+            results.extend(many(fails, || Outcome::Timeout));
+            results
+        };
+        // The second config does worse on every task, by different amounts.
+        let (a1, a2, a3, a4) = (batch(5, 0), batch(4, 1), batch(3, 2), batch(5, 0));
+        let (b1, b2, b3, b4) = (batch(4, 1), batch(3, 2), batch(1, 4), batch(4, 1));
+        let tasks = [
+            TaskRuns {
+                id: "t1",
+                first: &a1,
+                second: &b1,
+            },
+            TaskRuns {
+                id: "t2",
+                first: &a2,
+                second: &b2,
+            },
+            TaskRuns {
+                id: "t3",
+                first: &a3,
+                second: &b3,
+            },
+            TaskRuns {
+                id: "t4",
+                first: &a4,
+                second: &b4,
+            },
+        ];
+        let text = render_suite_comparison("a", "b", &tasks);
+        // (-0.2 - 0.2 - 0.4 - 0.2) / 4 = -25 points.
+        assert!(text.contains("averaged over tasks: -25.0"), "{text}");
+        assert!(text.contains("t3 "), "{text}");
+        assert!(text.contains("caution: with fewer than 10 tasks"), "{text}");
+        assert!(
+            text.contains("smallest p-value this test can give is 0.125"),
+            "{text}"
+        );
+        assert!(text.contains("ICC"), "{text}");
+
+        // A task with no counted run under one config is named and left out,
+        // not counted as a zero.
+        let broken = many(5, || Outcome::InfraError { reason: "x".into() });
+        let mut with_broken = Vec::from(tasks);
+        with_broken.push(TaskRuns {
+            id: "t5",
+            first: &a1,
+            second: &broken,
+        });
+        let text = render_suite_comparison("a", "b", &with_broken);
+        assert!(
+            text.contains("left out, no counted run under one of the configs: t5"),
+            "{text}"
+        );
+        assert!(text.contains("comparison over 4 tasks"), "{text}");
+    }
+
+    #[test]
+    fn unequal_counted_runs_skip_what_needs_equal_runs() {
+        let batch = |passes: usize, fails: usize| {
+            let mut results = many(passes, || Outcome::Pass);
+            results.extend(many(fails, || Outcome::Timeout));
+            results
+        };
+        // One run of t2's second batch was an infra error, so counts differ.
+        let (a1, a2, a3) = (batch(5, 0), batch(4, 1), batch(3, 2));
+        let (b1, mut b2, b3) = (batch(4, 1), batch(3, 1), batch(1, 4));
+        b2.extend(many(1, || Outcome::InfraError { reason: "x".into() }));
+        let tasks = [
+            TaskRuns {
+                id: "t1",
+                first: &a1,
+                second: &b1,
+            },
+            TaskRuns {
+                id: "t2",
+                first: &a2,
+                second: &b2,
+            },
+            TaskRuns {
+                id: "t3",
+                first: &a3,
+                second: &b3,
+            },
+        ];
+        let text = render_suite_comparison("a", "b", &tasks);
+        assert!(text.contains("different numbers of counted runs"), "{text}");
+        assert!(!text.contains("ICC ("), "{text}");
+        assert!(!text.contains("runs per task:"), "{text}");
+        // The paired comparison does not need equal counts.
+        assert!(text.contains("difference, second minus first"), "{text}");
     }
 
     #[test]

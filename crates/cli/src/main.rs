@@ -46,17 +46,25 @@ fn main() -> Result<ExitCode> {
             (args.task, vec![first, second], args.trials, args.max_usd)
         }
     };
-    let task = load_task(&task_path)?;
+    let tasks = load_tasks(&task_path, configs.len() == 2)?;
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
     // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
-    Ok(match run_batches(&task, &configs, trials, max_usd) {
+    Ok(match run_batches(&tasks, &configs, trials, max_usd) {
         Ok(code) => code,
         Err(error) => {
-            println!("{}: {error:#}", task.id);
+            println!("{}: {error:#}", label(&tasks));
             ExitCode::from(2)
         }
     })
+}
+
+/// What starts a line of output: the task's id, or `bluff` for several tasks.
+fn label(tasks: &[Task]) -> &str {
+    match tasks {
+        [task] => &task.id,
+        _ => "bluff",
+    }
 }
 
 /// Prints the summary of the runs saved in `folder`. It runs nothing.
@@ -72,17 +80,18 @@ fn show_summary(folder: &Path) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Runs the task under each config until every one has `trials` results. With
-/// two configs the runs take turns.
+/// Runs every task under each config until every pair has `trials` results. The
+/// runs take turns, so that each round covers every task and config before any
+/// of them gets another run.
 fn run_batches(
-    task: &Task,
+    tasks: &[Task],
     configs: &[Config],
     trials: usize,
     max_usd: Option<f64>,
 ) -> Result<ExitCode> {
     let claude = Path::new("claude");
     let version = agent::installed_version(claude)?;
-    let task_fingerprint = task.fingerprint();
+    let task_fingerprints: Vec<String> = tasks.iter().map(Task::fingerprint).collect();
     let runner_fingerprints: Vec<String> = configs
         .iter()
         .map(|config| {
@@ -93,19 +102,19 @@ fn run_batches(
             ))
         })
         .collect();
-    let folders: Vec<PathBuf> = configs
-        .iter()
-        .zip(&runner_fingerprints)
-        .map(|(config, runner_fingerprint)| {
+    // One folder for each task and config, in the order task by task. The run
+    // number `index` below is `task * configs + config`.
+    let mut folders = Vec::new();
+    for (task, task_fingerprint) in tasks.iter().zip(&task_fingerprints) {
+        for (config, runner_fingerprint) in configs.iter().zip(&runner_fingerprints) {
             let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
             let name = format!("{}-{}", task.id, config.id);
-            batch::folder_for(Path::new("results"), &name, &key, &version)
-        })
-        .collect();
-    let id = &task.id;
-    for folder in &folders {
-        println!("{id}: batch in {}", folder.display());
+            let folder = batch::folder_for(Path::new("results"), &name, &key, &version);
+            println!("{}: batch in {}", task.id, folder.display());
+            folders.push(folder);
+        }
     }
+    let id = label(tasks);
     if let Some(max_usd) = max_usd {
         println!(
             "{id}: spending limit ${max_usd} for this command, checked between runs, \
@@ -120,11 +129,12 @@ fn run_batches(
 
     let folder_paths: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
     let report = batch::run_many(&folder_paths, trials, limit, |index, run| {
+        let (task, config) = (index / configs.len(), index % configs.len());
         let result = one_run(
-            task,
-            &configs[index],
-            &task_fingerprint,
-            &runner_fingerprints[index],
+            &tasks[task],
+            &configs[config],
+            &task_fingerprints[task],
+            &runner_fingerprints[config],
             claude,
             run,
         )?;
@@ -165,13 +175,29 @@ fn run_batches(
     // stopping when the gap looks good would make the p-value meaningless.
     if let [first, second] = configs {
         println!();
-        print!(
-            "{}",
-            summary::render_comparison(
-                (&first.id, &report.results[0]),
-                (&second.id, &report.results[1])
-            )
-        );
+        if let [_] = tasks {
+            print!(
+                "{}",
+                summary::render_comparison(
+                    (&first.id, &report.results[0]),
+                    (&second.id, &report.results[1])
+                )
+            );
+        } else {
+            let runs: Vec<summary::TaskRuns> = tasks
+                .iter()
+                .zip(report.results.chunks(2))
+                .map(|(task, pair)| summary::TaskRuns {
+                    id: &task.id,
+                    first: &pair[0],
+                    second: &pair[1],
+                })
+                .collect();
+            print!(
+                "{}",
+                summary::render_suite_comparison(&first.id, &second.id, &runs)
+            );
+        }
     }
     let broke = report
         .results
@@ -260,6 +286,38 @@ fn describe(result: &TrialResult) {
         }
         verdict => println!("{id}: {verdict:?}"),
     }
+}
+
+/// The tasks to run. A folder of `compare` is every `*.toml` file in it, sorted
+/// by name, and the ids must differ because they label the output.
+fn load_tasks(path: &Path, allow_folder: bool) -> Result<Vec<Task>> {
+    if !(allow_folder && path.is_dir()) {
+        return Ok(vec![load_task(path)?]);
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(path)
+        .with_context(|| format!("could not read the folder {}", path.display()))?
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<std::io::Result<_>>()?;
+    files.retain(|file| {
+        file.extension()
+            .is_some_and(|extension| extension == "toml")
+    });
+    files.sort();
+    ensure!(
+        !files.is_empty(),
+        "no .toml task files in {}",
+        path.display()
+    );
+    let tasks = files
+        .iter()
+        .map(|file| load_task(file))
+        .collect::<Result<Vec<Task>>>()?;
+    let mut ids: Vec<&str> = tasks.iter().map(|task| task.id.as_str()).collect();
+    ids.sort_unstable();
+    if let Some(pair) = ids.windows(2).find(|pair| pair[0] == pair[1]) {
+        anyhow::bail!("two tasks in {} have the id `{}`", path.display(), pair[0]);
+    }
+    Ok(tasks)
 }
 
 fn load_task(path: &Path) -> Result<Task> {
