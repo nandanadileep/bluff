@@ -6,6 +6,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--tria
                      [--max-usd DOLLARS]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS]\n       \
+                     bluff mine <repo> [--scan N]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -14,8 +15,18 @@ pub enum Command {
     Run(Args),
     /// Run one task under two configs, taking turns, and compare them.
     Compare(CompareArgs),
+    /// Find the commits of a repo that could become tasks.
+    Mine(MineArgs),
     /// Print the summary of the runs saved in this folder.
     Summary(PathBuf),
+}
+
+#[derive(Debug, PartialEq)]
+pub struct MineArgs {
+    /// A GitHub URL, `owner/name`, or a path to a clone.
+    pub repo: String,
+    /// How many of the newest commits to read.
+    pub scan: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -44,10 +55,38 @@ pub fn parse(args: &[String]) -> Result<Command> {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
         return Ok(Command::Summary(args[1].clone().into()));
     }
+    if args.first().map(String::as_str) == Some("mine") {
+        return parse_mine(args).map(Command::Mine);
+    }
     if args.first().map(String::as_str) == Some("compare") {
         return parse_compare(args).map(Command::Compare);
     }
     parse_run(args).map(Command::Run)
+}
+
+fn parse_mine(args: &[String]) -> Result<MineArgs> {
+    let Some(repo) = args.get(1).filter(|repo| !repo.starts_with('-')) else {
+        bail!(USAGE);
+    };
+    let mut scan = None;
+    let mut rest = args[2..].iter();
+    while let Some(flag) = rest.next() {
+        let value = rest
+            .next()
+            .with_context(|| format!("{flag} needs a value, {USAGE}"))?;
+        match flag.as_str() {
+            "--scan" => {
+                ensure!(scan.is_none(), "--scan was given twice");
+                let count = value.parse::<usize>().ok().filter(|count| *count > 0);
+                scan = Some(count.context("--scan must be a whole number, 1 or more")?);
+            }
+            other => bail!("unknown option `{other}`, {USAGE}"),
+        }
+    }
+    Ok(MineArgs {
+        repo: repo.clone(),
+        scan: scan.unwrap_or(2000),
+    })
 }
 
 fn parse_compare(args: &[String]) -> Result<CompareArgs> {
@@ -150,6 +189,12 @@ mod tests {
         assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
         let args = parse_words("run t.toml --config c.toml").unwrap();
         assert_eq!(args.config, Some("c.toml".into()));
+        let mine = parse_line("mine owner/name --scan 50").unwrap();
+        let expected = MineArgs {
+            repo: "owner/name".into(),
+            scan: 50,
+        };
+        assert_eq!(mine, Command::Mine(expected));
         let summary = parse_line("summary results/batch").unwrap();
         assert_eq!(summary, Command::Summary("results/batch".into()));
     }
@@ -197,6 +242,12 @@ mod tests {
             "run t.toml --max-usd inf",
             "run t.toml --max-usd $5",
             "run t.toml --max-usd 1 --max-usd 2",
+            "mine",
+            "mine --scan 5",
+            "mine r --scan 0",
+            "mine r --scan",
+            "mine r --scan 1 --scan 2",
+            "mine r --max 3",
             "summary",
             "summary a b",
             "summary --trials",

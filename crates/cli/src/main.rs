@@ -4,6 +4,7 @@ mod batch;
 mod changes;
 mod checkout;
 mod commands;
+mod mine;
 mod results;
 mod summary;
 mod trial;
@@ -27,6 +28,7 @@ fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (task_path, configs, trials, max_usd) = match args::parse(&args)? {
         args::Command::Summary(folder) => return show_summary(&folder),
+        args::Command::Mine(args) => return mine_repo(&args),
         args::Command::Run(args) => {
             let config = match &args.config {
                 Some(path) => load_config(path)?,
@@ -65,6 +67,14 @@ fn label(tasks: &[Task]) -> &str {
         [task] => &task.id,
         _ => "bluff",
     }
+}
+
+/// Looks through a repo's history for commits that could become tasks.
+fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
+    commands::catch_interrupts()?;
+    let (commits, funnel) = mine::scan(&args.repo, args.scan)?;
+    mine::print(&commits, &funnel);
+    Ok(ExitCode::SUCCESS)
 }
 
 /// Prints the summary of the runs saved in `folder`. It runs nothing.
