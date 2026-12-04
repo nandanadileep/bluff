@@ -257,6 +257,55 @@ pub fn bootstrap_mean(values: &[f64], resamples: usize, seed: u64, level: f64) -
     ))
 }
 
+/// The intraclass correlation, ICC(1), of the runs of several tasks: the share
+/// of the variation between runs that comes from the tasks differing, not from
+/// one task's runs differing from each other. Each task is `(passes, trials)`,
+/// and every task has the same number of trials.
+///
+/// Near 1, a task's runs agree and tasks differ: more tasks tell you more than
+/// more runs. Near 0, the tasks look alike and the runs vary: more runs of the
+/// same tasks help. It can fall a little below 0 by chance, and that is kept,
+/// not rounded up to 0.
+///
+/// It is the usual ANOVA estimate, so it is rough for pass/fail data with few
+/// runs. It describes a design: use it to choose between more tasks and more runs.
+///
+/// `None` if there are fewer than two tasks or two trials, a task has more passes
+/// than trials, the tasks differ in their number of trials, or every run gave
+/// the same result (there is no variation to share out).
+pub fn intraclass_correlation(tasks: &[(u64, u64)]) -> Option<f64> {
+    let (_, runs) = *tasks.first()?;
+    let valid = tasks.len() >= 2
+        && runs >= 2
+        && tasks
+            .iter()
+            .all(|&(passes, trials)| trials == runs && passes <= trials);
+    if !valid {
+        return None;
+    }
+    let task_count = tasks.len() as f64;
+    let k = runs as f64;
+    let rates: Vec<f64> = tasks.iter().map(|&(passes, _)| passes as f64 / k).collect();
+    let grand_mean = rates.iter().sum::<f64>() / task_count;
+    // Sums of squares for 0/1 results: a task with c passes has c (k - c) / k
+    // within it.
+    let between: f64 = k * rates
+        .iter()
+        .map(|rate| (rate - grand_mean).powi(2))
+        .sum::<f64>();
+    let within: f64 = tasks
+        .iter()
+        .map(|&(passes, _)| passes as f64 * (runs - passes) as f64 / k)
+        .sum();
+    let mean_square_between = between / (task_count - 1.0);
+    let mean_square_within = within / (task_count * (k - 1.0));
+    let scale = mean_square_between + (k - 1.0) * mean_square_within;
+    if scale == 0.0 {
+        return None;
+    }
+    Some((mean_square_between - mean_square_within) / scale)
+}
+
 /// Two configs compared over the same tasks.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PairedComparison {
@@ -626,6 +675,22 @@ mod tests {
         // Every task changed by the same amount: no spread to measure.
         assert_eq!(run(&first, &first), None);
         assert_eq!(run(&[(3, 10), (5, 10)], &[(4, 10), (6, 10)]), None);
+    }
+
+    #[test]
+    fn an_icc_that_cannot_be_worked_out_gives_nothing() {
+        assert!(intraclass_correlation(&[(3, 5), (1, 5)]).is_some());
+        assert_eq!(intraclass_correlation(&[]), None);
+        // One task, or one run per task, has nothing to compare.
+        assert_eq!(intraclass_correlation(&[(3, 5)]), None);
+        assert_eq!(intraclass_correlation(&[(1, 1), (0, 1)]), None);
+        assert_eq!(intraclass_correlation(&[(3, 5), (6, 5)]), None);
+        assert_eq!(intraclass_correlation(&[(3, 5), (3, 4)]), None);
+        // Every run the same: no variation to share out.
+        assert_eq!(intraclass_correlation(&[(5, 5), (5, 5)]), None);
+        assert_eq!(intraclass_correlation(&[(0, 5), (0, 5)]), None);
+        // Tasks that are all or nothing: the tasks explain everything.
+        assert_eq!(intraclass_correlation(&[(5, 5), (0, 5)]), Some(1.0));
     }
 
     #[test]

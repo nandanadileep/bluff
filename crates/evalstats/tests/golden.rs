@@ -1,8 +1,8 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
 use evalstats::{
-    TaskBootstrap, bootstrap_mean, clopper_pearson, compare_pass_rates, compare_tasks, mean,
-    pass_at_k, pass_hat_k, standard_error, task_bootstrap,
+    TaskBootstrap, bootstrap_mean, clopper_pearson, compare_pass_rates, compare_tasks,
+    intraclass_correlation, mean, pass_at_k, pass_hat_k, standard_error, task_bootstrap,
 };
 use serde::Deserialize;
 
@@ -261,6 +261,30 @@ fn paired_comparison_matches_scipy_and_exact_enumeration() {
                 case.p_value
             );
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct IccCase {
+    tasks: Vec<(u64, u64)>,
+    icc: f64,
+}
+
+/// scipy works the ICC out from the F statistic of every run's 0/1 result, and
+/// we from the pass counts. Values near 0 are compared with a small absolute
+/// margin as well.
+#[test]
+fn icc_matches_scipy() {
+    let cases: Vec<IccCase> = serde_json::from_str(include_str!("golden/icc.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let ours = intraclass_correlation(&case.tasks).unwrap();
+        assert!(
+            (ours - case.icc).abs() <= 1e-9 * case.icc.abs().max(1e-3),
+            "{:?}: we got {ours}, expected {}",
+            case.tasks,
+            case.icc
+        );
     }
 }
 
