@@ -1,8 +1,8 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
 use evalstats::{
-    bootstrap_mean, clopper_pearson, compare_pass_rates, mean, pass_at_k, pass_hat_k,
-    standard_error,
+    TaskBootstrap, bootstrap_mean, clopper_pearson, compare_pass_rates, mean, pass_at_k,
+    pass_hat_k, standard_error, task_bootstrap,
 };
 use serde::Deserialize;
 
@@ -149,6 +149,66 @@ fn pass_at_k_matches_exact_integer_arithmetic() {
         let hat_k = pass_hat_k(case.passes, case.trials, case.k).unwrap();
         assert_close(at_k, case.pass_at_k, &format!("{name} pass@k"));
         assert_close(hat_k, case.pass_hat_k, &format!("{name} pass^k"));
+    }
+}
+
+#[derive(Deserialize)]
+struct TaskBootstrapCase {
+    name: String,
+    tasks: Vec<(u64, u64)>,
+    method: String,
+    level: f64,
+    /// The exact chance that a redraw has this many passes or fewer.
+    cdf: Vec<f64>,
+}
+
+/// With endless resamples, an interval end is the number of passes where the
+/// exact cumulative probability reaches the tail. With 40,000 it can be off by
+/// what that probability is off by, which stays well inside 0.004 (five
+/// standard errors).
+#[test]
+fn task_bootstrap_follows_the_exact_distribution() {
+    let cases: Vec<TaskBootstrapCase> =
+        serde_json::from_str(include_str!("golden/task_bootstrap.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let method = match case.method.as_str() {
+            "naive" => TaskBootstrap::Naive,
+            "cluster" => TaskBootstrap::Cluster,
+            "two_stage" => TaskBootstrap::TwoStage,
+            other => panic!("unknown method {other}"),
+        };
+        let all_runs = case.tasks.iter().map(|&(_, trials)| trials).sum::<u64>() as f64;
+        let ours = task_bootstrap(&case.tasks, method, 40_000, 1, case.level).unwrap();
+        let tail = (1.0 - case.level) / 2.0;
+        // The mean over tasks is exact.
+        let passes = case.tasks.iter().map(|&(passes, _)| passes).sum::<u64>() as f64;
+        assert_close(
+            ours.point,
+            passes / all_runs,
+            &format!("{} mean", case.name),
+        );
+        for (end, target) in [(ours.ci.0, tail), (ours.ci.1, 1.0 - tail)] {
+            let passes = (end * all_runs).round();
+            assert!(
+                (end * all_runs - passes).abs() < 1e-6,
+                "{}: {end} is not a whole number of passes",
+                case.name
+            );
+            let at = case.cdf[passes as usize];
+            let before = if passes > 0.0 {
+                case.cdf[passes as usize - 1]
+            } else {
+                0.0
+            };
+            // Our end is the first number of passes whose cumulative chance
+            // reaches the target, to within what random resamples can settle.
+            assert!(
+                at >= target - 0.004 && before <= target + 0.004,
+                "{}: end {end} has cumulative chance {before} before and {at} at it, target {target}",
+                case.name
+            );
+        }
     }
 }
 

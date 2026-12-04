@@ -243,20 +243,130 @@ pub fn bootstrap_mean(values: &[f64], resamples: usize, seed: u64, level: f64) -
     }
     let n = values.len();
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    let mut means: Vec<f64> = (0..resamples)
+    let means: Vec<f64> = (0..resamples)
         .map(|_| {
             let total: f64 = (0..n).map(|_| values[rng.random_range(0..n)]).sum();
             total / n as f64
         })
         .collect();
+    Some(percentile_estimate(
+        mean(values)?,
+        means,
+        level,
+        "percentile bootstrap",
+    ))
+}
+
+/// How a bootstrap redraws the runs of a set of tasks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum TaskBootstrap {
+    /// Redraws single runs and ignores which task they belong to. It treats
+    /// runs of one task as independent evidence, so it is too narrow whenever
+    /// tasks differ in difficulty. It is here to be measured against.
+    Naive,
+    /// Redraws whole tasks, keeping each one's runs as they were.
+    Cluster,
+    /// Redraws tasks, then redraws the runs inside each chosen task.
+    TwoStage,
+}
+
+/// The mean pass rate over tasks, with a percentile bootstrap interval that
+/// redraws the data as `method` says. Each task is `(passes, trials)`, and every
+/// task has the same number of trials. The same input and seed give the same
+/// interval.
+///
+/// Tasks differ in difficulty and runs of one task share that difficulty, so
+/// the runs are not independent. `Cluster` and `TwoStage` keep that structure
+/// in the redraw; `Naive` does not.
+///
+/// `None` if there are fewer than two tasks, a task has no trials, more passes
+/// than trials, or a different number of trials from the first, if `resamples`
+/// is under 1000, if `level` is not strictly between 0 and 1, or if every redraw
+/// would be the same: all runs agree (`Naive`, `TwoStage`) or all tasks have the
+/// same count (`Cluster`).
+pub fn task_bootstrap(
+    tasks: &[(u64, u64)],
+    method: TaskBootstrap,
+    resamples: usize,
+    seed: u64,
+    level: f64,
+) -> Option<Estimate> {
+    let (_, runs) = *tasks.first()?;
+    let task_count = tasks.len();
+    let valid = task_count >= 2
+        && runs > 0
+        && tasks
+            .iter()
+            .all(|&(passes, trials)| trials == runs && passes <= trials)
+        && resamples >= MIN_RESAMPLES
+        && level > 0.0
+        && level < 1.0;
+    if !valid {
+        return None;
+    }
+    let passes: Vec<u64> = tasks.iter().map(|&(passes, _)| passes).collect();
+    let total: u64 = passes.iter().sum();
+    let all_runs = task_count as u64 * runs;
+    let every_redraw_alike = match method {
+        TaskBootstrap::Cluster => passes.iter().all(|&count| count == passes[0]),
+        TaskBootstrap::Naive | TaskBootstrap::TwoStage => total == 0 || total == all_runs,
+    };
+    if every_redraw_alike {
+        return None;
+    }
+
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let means: Vec<f64> = (0..resamples)
+        .map(|_| {
+            let passed: u64 = match method {
+                TaskBootstrap::Naive => (0..all_runs)
+                    .filter(|_| rng.random_range(0..all_runs) < total)
+                    .count() as u64,
+                TaskBootstrap::Cluster => (0..task_count)
+                    .map(|_| passes[rng.random_range(0..task_count)])
+                    .sum(),
+                TaskBootstrap::TwoStage => (0..task_count)
+                    .map(|_| {
+                        let task_passes = passes[rng.random_range(0..task_count)];
+                        // A run drawn from a task that passed `task_passes` of
+                        // `runs` times passes with that probability.
+                        (0..runs)
+                            .filter(|_| rng.random_range(0..runs) < task_passes)
+                            .count() as u64
+                    })
+                    .sum(),
+            };
+            passed as f64 / all_runs as f64
+        })
+        .collect();
+    let name = match method {
+        TaskBootstrap::Naive => "naive bootstrap over runs",
+        TaskBootstrap::Cluster => "cluster bootstrap over tasks",
+        TaskBootstrap::TwoStage => "two-stage bootstrap over tasks and runs",
+    };
+    Some(percentile_estimate(
+        total as f64 / all_runs as f64,
+        means,
+        level,
+        name,
+    ))
+}
+
+/// The middle `level` of the redrawn means, around `point`.
+fn percentile_estimate(
+    point: f64,
+    mut means: Vec<f64>,
+    level: f64,
+    method: &'static str,
+) -> Estimate {
     means.sort_by(f64::total_cmp);
     let tail = (1.0 - level) / 2.0;
-    Some(Estimate {
-        point: mean(values)?,
+    Estimate {
+        point,
         ci: (quantile(&means, tail), quantile(&means, 1.0 - tail)),
         level,
-        method: "percentile bootstrap",
-    })
+        method,
+    }
 }
 
 /// The value a fraction `q` of the way through a sorted, non-empty list,
@@ -337,6 +447,49 @@ mod tests {
         assert_eq!(bootstrap_mean(&[1.0, f64::NAN], 1000, 0, 0.95), None);
         assert_eq!(bootstrap_mean(&values, 999, 0, 0.95), None);
         assert_eq!(bootstrap_mean(&values, 1000, 0, 95.0), None);
+    }
+
+    #[test]
+    fn a_task_bootstrap_that_cannot_be_trusted_gives_no_interval() {
+        let tasks = [(10, 10), (7, 10), (0, 10)];
+        let run = |tasks: &[(u64, u64)], method| task_bootstrap(tasks, method, 1000, 0, 0.95);
+        for method in [
+            TaskBootstrap::Naive,
+            TaskBootstrap::Cluster,
+            TaskBootstrap::TwoStage,
+        ] {
+            assert!(run(&tasks, method).is_some());
+            // One task cannot show how tasks differ.
+            assert_eq!(run(&tasks[..1], method), None);
+            assert_eq!(run(&[], method), None);
+            // Tasks must have the same number of runs, and possible counts.
+            assert_eq!(run(&[(5, 10), (5, 8)], method), None);
+            assert_eq!(run(&[(11, 10), (5, 10)], method), None);
+            assert_eq!(run(&[(0, 0), (0, 0)], method), None);
+            assert_eq!(task_bootstrap(&tasks, method, 999, 0, 0.95), None);
+            assert_eq!(task_bootstrap(&tasks, method, 1000, 0, 95.0), None);
+        }
+        // Everything passed or everything failed: every redraw is the same.
+        assert_eq!(run(&[(10, 10), (10, 10)], TaskBootstrap::Naive), None);
+        assert_eq!(run(&[(10, 10), (10, 10)], TaskBootstrap::TwoStage), None);
+        // Tasks that all scored the same make every cluster redraw the same,
+        // though their runs still differ.
+        assert_eq!(run(&[(5, 10), (5, 10)], TaskBootstrap::Cluster), None);
+        assert!(run(&[(5, 10), (5, 10)], TaskBootstrap::TwoStage).is_some());
+        // Unseeded randomness would make a result impossible to repeat.
+        let many = [
+            (9, 10),
+            (7, 10),
+            (8, 10),
+            (3, 10),
+            (10, 10),
+            (6, 10),
+            (5, 10),
+            (9, 10),
+        ];
+        let draw = |seed| task_bootstrap(&many, TaskBootstrap::TwoStage, 1000, seed, 0.95);
+        assert_eq!(draw(7), draw(7));
+        assert_ne!(draw(7), draw(8));
     }
 
     #[test]
