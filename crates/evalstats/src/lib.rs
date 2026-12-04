@@ -257,6 +257,124 @@ pub fn bootstrap_mean(values: &[f64], resamples: usize, seed: u64, level: f64) -
     ))
 }
 
+/// Two configs compared over the same tasks.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PairedComparison {
+    /// The mean over tasks of (second pass rate minus first), with its interval.
+    pub difference: Estimate,
+    /// How surprising a gap this far from 0 would be if the two configs did not
+    /// differ, so that each task's difference was as likely to go either way
+    /// (a sign-flip permutation test). A large value says only that nothing
+    /// shows yet; it does not say the configs are equal.
+    pub p_value: f64,
+}
+
+/// Up to this many tasks, every sign flip is tried. Above it, random ones are.
+const EXACT_SIGN_FLIPS_MAX_TASKS: usize = 20;
+
+/// Compares two configs run on the same tasks. `first[i]` and `second[i]` are
+/// the `(passes, trials)` of task `i` under each config, so the tasks are the
+/// pairs. Tasks may have a different number of trials under the two configs.
+///
+/// Each task counts once whatever its number of runs, and the interval redraws
+/// whole tasks, so it allows for tasks differing in difficulty. That is why
+/// this compares configs better than `compare_pass_rates`, which treats every
+/// run as independent, once there is more than one task.
+///
+/// `resamples` sets the bootstrap and, above 20 tasks, the number of random
+/// sign flips. The same input and seed give the same result.
+///
+/// `None` if there are fewer than two tasks, the two lists differ in length, a
+/// task has no trials or more passes than trials, `resamples` is under 1000,
+/// `level` is not strictly between 0 and 1, or every task has the same
+/// difference (every redraw would be the same, so the interval would have no
+/// width).
+pub fn compare_tasks(
+    first: &[(u64, u64)],
+    second: &[(u64, u64)],
+    resamples: usize,
+    seed: u64,
+    level: f64,
+) -> Option<PairedComparison> {
+    let possible = |&(passes, trials): &(u64, u64)| trials > 0 && passes <= trials;
+    if first.len() != second.len() || !first.iter().chain(second).all(possible) {
+        return None;
+    }
+    let differences: Vec<f64> = first
+        .iter()
+        .zip(second)
+        .map(|(a, b)| b.0 as f64 / b.1 as f64 - a.0 as f64 / a.1 as f64)
+        .collect();
+    // Dividing rounds, so equal differences can differ in the last digits, and
+    // would pass for an interval of tiny but nonzero width.
+    let (lowest, highest) = differences
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), d| {
+            (low.min(*d), high.max(*d))
+        });
+    if highest - lowest < 1e-12 {
+        return None;
+    }
+    let interval = bootstrap_mean(&differences, resamples, seed, level)?;
+    Some(PairedComparison {
+        difference: Estimate {
+            method: "paired bootstrap over tasks",
+            ..interval
+        },
+        p_value: sign_flip_p_value(&differences, resamples, seed),
+    })
+}
+
+/// The share of ways to flip the signs of `differences` whose sum is at least as
+/// far from 0 as the real one. All of them for few tasks, `resamples` random
+/// ones otherwise.
+fn sign_flip_p_value(differences: &[f64], resamples: usize, seed: u64) -> f64 {
+    // Sums within this of each other are the same size, which keeps two ways
+    // that tie exactly from being split by rounding.
+    const SLACK: f64 = 1e-9;
+    let observed = differences.iter().sum::<f64>().abs();
+    let at_least_as_far = |sum: f64| sum.abs() >= observed - SLACK;
+    let tasks = differences.len();
+    if tasks <= EXACT_SIGN_FLIPS_MAX_TASKS {
+        let all = 1u64 << tasks;
+        let count = (0..all)
+            .filter(|flips| {
+                let sum: f64 = differences
+                    .iter()
+                    .enumerate()
+                    .map(|(task, difference)| {
+                        if flips >> task & 1 == 1 {
+                            -difference
+                        } else {
+                            *difference
+                        }
+                    })
+                    .sum();
+                at_least_as_far(sum)
+            })
+            .count();
+        return count as f64 / all as f64;
+    }
+    // The real arrangement counts as one of the draws, so the answer is never 0.
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    let count = (0..resamples)
+        .filter(|_| {
+            let sum: f64 = differences
+                .iter()
+                .map(|difference| {
+                    if rng.random_range(0..2) == 1 {
+                        -difference
+                    } else {
+                        *difference
+                    }
+                })
+                .sum();
+            at_least_as_far(sum)
+        })
+        .count();
+    (count + 1) as f64 / (resamples + 1) as f64
+}
+
 /// How a bootstrap redraws the runs of a set of tasks.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TaskBootstrap {
@@ -490,6 +608,36 @@ mod tests {
         let draw = |seed| task_bootstrap(&many, TaskBootstrap::TwoStage, 1000, seed, 0.95);
         assert_eq!(draw(7), draw(7));
         assert_ne!(draw(7), draw(8));
+    }
+
+    #[test]
+    fn a_paired_comparison_that_cannot_be_trusted_gives_nothing() {
+        let first = [(5, 10), (2, 10), (9, 10)];
+        let second = [(6, 10), (4, 10), (9, 10)];
+        let run = |a: &[(u64, u64)], b: &[(u64, u64)]| compare_tasks(a, b, 1000, 0, 0.95);
+        assert!(run(&first, &second).is_some());
+        // Different numbers of tasks cannot be paired, and one task has no spread.
+        assert_eq!(run(&first, &second[..2]), None);
+        assert_eq!(run(&first[..1], &second[..1]), None);
+        assert_eq!(run(&[(1, 0), (2, 3)], &second[..2]), None);
+        assert_eq!(run(&[(11, 10), (2, 10)], &second[..2]), None);
+        assert_eq!(compare_tasks(&first, &second, 999, 0, 0.95), None);
+        assert_eq!(compare_tasks(&first, &second, 1000, 0, 95.0), None);
+        // Every task changed by the same amount: no spread to measure.
+        assert_eq!(run(&first, &first), None);
+        assert_eq!(run(&[(3, 10), (5, 10)], &[(4, 10), (6, 10)]), None);
+    }
+
+    #[test]
+    fn a_random_p_value_is_never_exactly_zero() {
+        // 22 tasks that all improved: too many to try every sign flip, and no
+        // random flip comes close to the real result.
+        let first = [(0, 10); 22];
+        let mut second = [(10, 10); 22];
+        second[0] = (9, 10);
+        let result = compare_tasks(&first, &second, 1000, 0, 0.95).unwrap();
+        // Only the real arrangement is as extreme: 1 of 1001.
+        assert_eq!(result.p_value, 1.0 / 1001.0);
     }
 
     #[test]

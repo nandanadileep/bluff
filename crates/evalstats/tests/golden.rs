@@ -1,8 +1,8 @@
 //! Compares our results with the ones numpy and scipy saved in `golden/`.
 
 use evalstats::{
-    TaskBootstrap, bootstrap_mean, clopper_pearson, compare_pass_rates, mean, pass_at_k,
-    pass_hat_k, standard_error, task_bootstrap,
+    TaskBootstrap, bootstrap_mean, clopper_pearson, compare_pass_rates, compare_tasks, mean,
+    pass_at_k, pass_hat_k, standard_error, task_bootstrap,
 };
 use serde::Deserialize;
 
@@ -207,6 +207,58 @@ fn task_bootstrap_follows_the_exact_distribution() {
                 at >= target - 0.004 && before <= target + 0.004,
                 "{}: end {end} has cumulative chance {before} before and {at} at it, target {target}",
                 case.name
+            );
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct PairedCase {
+    name: String,
+    first: Vec<(u64, u64)>,
+    second: Vec<(u64, u64)>,
+    level: f64,
+    mean: f64,
+    low: f64,
+    high: f64,
+    bootstrap_standard_error: f64,
+    p_value: f64,
+}
+
+/// The mean difference is exact. scipy draws different random numbers, so the
+/// interval ends come within 0.05 of the bootstrap's own standard error, as
+/// for the single-task bootstrap. The p-value is exact up to 20 tasks, and a
+/// random estimate above that, which with 100,000 flips stays within five
+/// standard errors of the exact value.
+#[test]
+fn paired_comparison_matches_scipy_and_exact_enumeration() {
+    let cases: Vec<PairedCase> =
+        serde_json::from_str(include_str!("golden/paired_tasks.json")).unwrap();
+    assert!(!cases.is_empty());
+    for case in cases {
+        let name = &case.name;
+        let flips = 100_000;
+        let ours = compare_tasks(&case.first, &case.second, flips, 1, case.level).unwrap();
+        assert_close(ours.difference.point, case.mean, &format!("{name} mean"));
+        let tolerance = 0.05 * case.bootstrap_standard_error;
+        for (got, want, end) in [
+            (ours.difference.ci.0, case.low, "low"),
+            (ours.difference.ci.1, case.high, "high"),
+        ] {
+            assert!(
+                (got - want).abs() <= tolerance,
+                "{name} {end}: we got {got}, scipy {want}, tolerance {tolerance}"
+            );
+        }
+        if case.first.len() <= 20 {
+            assert_close(ours.p_value, case.p_value, &format!("{name} p-value"));
+        } else {
+            let standard_error = (case.p_value * (1.0 - case.p_value) / flips as f64).sqrt();
+            assert!(
+                (ours.p_value - case.p_value).abs() <= 5.0 * standard_error + 1e-4,
+                "{name} p-value: we got {}, exact {}",
+                ours.p_value,
+                case.p_value
             );
         }
     }
