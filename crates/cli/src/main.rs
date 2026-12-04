@@ -72,8 +72,15 @@ fn label(tasks: &[Task]) -> &str {
 /// Looks through a repo's history for commits that could become tasks.
 fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     commands::catch_interrupts()?;
-    let (commits, funnel) = mine::scan(&args.repo, args.scan)?;
-    mine::print(&commits, &funnel);
+    let (commits, mut funnel) = mine::scan(&args.repo, args.scan)?;
+    let candidates = if commits.is_empty() {
+        Vec::new()
+    } else {
+        let (owner, name) = mine::issues::github_of(&args.repo)?;
+        mine::issues::attach(commits, &mine::issues::Gh::new("gh", &owner, &name))?
+    };
+    funnel.with_issue = candidates.len();
+    mine::print(&candidates, &funnel);
     Ok(ExitCode::SUCCESS)
 }
 

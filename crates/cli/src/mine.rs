@@ -8,6 +8,10 @@ use tempfile::TempDir;
 
 use crate::checkout::{git, run};
 
+pub mod issues;
+
+use issues::Issue;
+
 /// A commit that changes more files than this is not a small, focused fix.
 pub const MAX_FILES: usize = 10;
 /// Lines added plus lines deleted.
@@ -17,6 +21,12 @@ pub struct Commit {
     pub sha: String,
     pub message: String,
     pub files: Vec<FileChange>,
+}
+
+/// A fix commit and the issue it is about.
+pub struct Candidate {
+    pub commit: Commit,
+    pub issue: Issue,
 }
 
 pub struct FileChange {
@@ -124,6 +134,8 @@ pub struct Funnel {
     pub mention_a_number: usize,
     pub change_test_and_source: usize,
     pub small: usize,
+    /// Set after the issue lookup.
+    pub with_issue: usize,
 }
 
 /// Keeps the commits that could be tasks, and counts how many each filter lets by.
@@ -154,6 +166,7 @@ pub fn filter(commits: Vec<Commit>) -> (Vec<Commit>, Funnel) {
         mention_a_number,
         change_test_and_source,
         small: commits.len(),
+        with_issue: 0,
     };
     (commits, funnel)
 }
@@ -200,7 +213,7 @@ pub fn scan(repo: &str, scan: usize) -> Result<(Vec<Commit>, Funnel)> {
 }
 
 /// Prints how many commits each filter kept, and the ones that remain.
-pub fn print(commits: &[Commit], funnel: &Funnel) {
+pub fn print(candidates: &[Candidate], funnel: &Funnel) {
     println!("scanned {} commits, merges skipped", funnel.scanned);
     println!(
         "  mention an issue or PR number: {}",
@@ -214,9 +227,17 @@ pub fn print(commits: &[Commit], funnel: &Funnel) {
         "  stay within {MAX_FILES} files and {MAX_LINES} lines: {}",
         funnel.small
     );
-    for commit in commits {
+    println!("  link an issue: {}", funnel.with_issue);
+    for Candidate { commit, issue } in candidates {
         let subject = commit.message.lines().next().unwrap_or_default();
-        println!("  {} {subject}", &commit.sha[..commit.sha.len().min(8)]);
+        println!(
+            "  {} {subject}\n      issue #{}: {} ({} characters, {})",
+            &commit.sha[..commit.sha.len().min(8)],
+            issue.number,
+            issue.title.trim(),
+            issue.instruction().chars().count(),
+            issue.url
+        );
     }
 }
 
@@ -353,6 +374,7 @@ mod tests {
                 mention_a_number: 7,
                 change_test_and_source: 4,
                 small: 2,
+                with_issue: 0,
             }
         );
     }
