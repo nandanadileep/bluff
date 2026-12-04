@@ -6,7 +6,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--tria
                      [--max-usd DOLLARS]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS]\n       \
-                     bluff mine <repo> [--scan N]\n       \
+                     bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -27,6 +27,12 @@ pub struct MineArgs {
     pub repo: String,
     /// How many of the newest commits to read.
     pub scan: usize,
+    /// Installs the repo in a fresh checkout. Without it, nothing is verified.
+    pub setup: Option<String>,
+    /// What runs the tests, in place of `python -m pytest ...`.
+    pub pytest: Option<String>,
+    /// Stop after this many tasks pass verification.
+    pub max_tasks: Option<usize>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -68,7 +74,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
     let Some(repo) = args.get(1).filter(|repo| !repo.starts_with('-')) else {
         bail!(USAGE);
     };
-    let mut scan = None;
+    let (mut scan, mut setup, mut pytest, mut max_tasks) = (None, None, None, None);
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
         let value = rest
@@ -80,12 +86,32 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
                 let count = value.parse::<usize>().ok().filter(|count| *count > 0);
                 scan = Some(count.context("--scan must be a whole number, 1 or more")?);
             }
+            "--setup" => {
+                ensure!(setup.is_none(), "--setup was given twice");
+                setup = Some(value.clone());
+            }
+            "--pytest" => {
+                ensure!(pytest.is_none(), "--pytest was given twice");
+                pytest = Some(value.clone());
+            }
+            "--max-tasks" => {
+                ensure!(max_tasks.is_none(), "--max-tasks was given twice");
+                let count = value.parse::<usize>().ok().filter(|count| *count > 0);
+                max_tasks = Some(count.context("--max-tasks must be a whole number, 1 or more")?);
+            }
             other => bail!("unknown option `{other}`, {USAGE}"),
         }
     }
+    ensure!(
+        setup.is_some() || (pytest.is_none() && max_tasks.is_none()),
+        "--pytest and --max-tasks only apply when --setup is given, since nothing is verified without it"
+    );
     Ok(MineArgs {
         repo: repo.clone(),
         scan: scan.unwrap_or(2000),
+        setup,
+        pytest,
+        max_tasks,
     })
 }
 
@@ -193,8 +219,20 @@ mod tests {
         let expected = MineArgs {
             repo: "owner/name".into(),
             scan: 50,
+            setup: None,
+            pytest: None,
+            max_tasks: None,
         };
         assert_eq!(mine, Command::Mine(expected));
+        let verifying = parse_line("mine r --setup pip-install --pytest x --max-tasks 4").unwrap();
+        let Command::Mine(verifying) = verifying else {
+            panic!("not mine")
+        };
+        assert_eq!(verifying.setup.as_deref(), Some("pip-install"));
+        assert_eq!(
+            (verifying.pytest.as_deref(), verifying.max_tasks),
+            (Some("x"), Some(4))
+        );
         let summary = parse_line("summary results/batch").unwrap();
         assert_eq!(summary, Command::Summary("results/batch".into()));
     }
@@ -248,6 +286,10 @@ mod tests {
             "mine r --scan",
             "mine r --scan 1 --scan 2",
             "mine r --max 3",
+            "mine r --max-tasks 3",
+            "mine r --pytest x",
+            "mine r --setup a --max-tasks 0",
+            "mine r --setup a --setup b",
             "summary",
             "summary a b",
             "summary --trials",

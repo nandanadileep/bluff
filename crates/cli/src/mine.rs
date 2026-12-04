@@ -9,6 +9,7 @@ use tempfile::TempDir;
 use crate::checkout::{git, run};
 
 pub mod issues;
+pub mod verify;
 
 use issues::Issue;
 
@@ -19,6 +20,7 @@ pub const MAX_LINES: u64 = 500;
 
 pub struct Commit {
     pub sha: String,
+    pub parent: String,
     pub message: String,
     pub files: Vec<FileChange>,
 }
@@ -102,9 +104,9 @@ fn parse_log(text: &str) -> Vec<Commit> {
             continue;
         };
         // A root commit has no parent, so no code before the fix to start from.
-        if parents.split_whitespace().next().is_none() {
+        let Some(parent) = parents.split_whitespace().next() else {
             continue;
-        }
+        };
         let files = stats
             .lines()
             .filter_map(|line| {
@@ -120,6 +122,7 @@ fn parse_log(text: &str) -> Vec<Commit> {
             .collect();
         commits.push(Commit {
             sha: sha.trim().to_string(),
+            parent: parent.to_string(),
             message: message.trim().to_string(),
             files,
         });
@@ -136,6 +139,8 @@ pub struct Funnel {
     pub small: usize,
     /// Set after the issue lookup.
     pub with_issue: usize,
+    /// Set after verification, when it ran.
+    pub verified: Option<usize>,
 }
 
 /// Keeps the commits that could be tasks, and counts how many each filter lets by.
@@ -167,12 +172,13 @@ pub fn filter(commits: Vec<Commit>) -> (Vec<Commit>, Funnel) {
         change_test_and_source,
         small: commits.len(),
         with_issue: 0,
+        verified: None,
     };
     (commits, funnel)
 }
 
 /// What `git` should clone: a path that exists, a URL, or `owner/name` on GitHub.
-fn source_of(repo: &str) -> String {
+pub fn source_of(repo: &str) -> String {
     let like_owner_name = repo.split_once('/').is_some_and(|(owner, name)| {
         let word = |part: &str| {
             !part.is_empty()
@@ -213,7 +219,7 @@ pub fn scan(repo: &str, scan: usize) -> Result<(Vec<Commit>, Funnel)> {
 }
 
 /// Prints how many commits each filter kept, and the ones that remain.
-pub fn print(candidates: &[Candidate], funnel: &Funnel) {
+pub fn print(candidates: &[&Candidate], funnel: &Funnel) {
     println!("scanned {} commits, merges skipped", funnel.scanned);
     println!(
         "  mention an issue or PR number: {}",
@@ -228,7 +234,13 @@ pub fn print(candidates: &[Candidate], funnel: &Funnel) {
         funnel.small
     );
     println!("  link an issue: {}", funnel.with_issue);
-    for Candidate { commit, issue } in candidates {
+    if let Some(verified) = funnel.verified {
+        println!(
+            "  pass verification, {} runs each: {verified}",
+            verify::RUNS
+        );
+    }
+    for Candidate { commit, issue } in candidates.iter().copied() {
         let subject = commit.message.lines().next().unwrap_or_default();
         println!(
             "  {} {subject}\n      issue #{}: {} ({} characters, {})",
@@ -375,6 +387,7 @@ mod tests {
                 change_test_and_source: 4,
                 small: 2,
                 with_issue: 0,
+                verified: None,
             }
         );
     }

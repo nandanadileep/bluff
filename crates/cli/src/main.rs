@@ -80,7 +80,38 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
         mine::issues::attach(commits, &mine::issues::Gh::new("gh", &owner, &name))?
     };
     funnel.with_issue = candidates.len();
-    mine::print(&candidates, &funnel);
+    let Some(setup) = &args.setup else {
+        mine::print(&candidates.iter().collect::<Vec<_>>(), &funnel);
+        println!("add --setup \"<install command>\" to verify them by running their tests");
+        return Ok(ExitCode::SUCCESS);
+    };
+    println!(
+        "verifying {} commits: the repo's setup command and tests run on this machine, \
+         not in a sandbox",
+        candidates.len()
+    );
+    let runner = args.pytest.as_deref().unwrap_or(mine::verify::PYTEST);
+    let source = mine::source_of(&args.repo);
+    let verified = mine::verify::verify_all(
+        &source,
+        candidates,
+        setup,
+        runner,
+        COMMAND_LIMIT,
+        args.max_tasks,
+    )?;
+    funnel.verified = Some(verified.len());
+    let kept: Vec<&mine::Candidate> = verified.iter().map(|task| &task.candidate).collect();
+    mine::print(&kept, &funnel);
+    for task in &verified {
+        println!(
+            "  {}: fail_to_pass `{}`, pass_to_pass `{}`, protects {} test files",
+            &task.candidate.commit.sha[..8],
+            task.checked.fail_to_pass,
+            task.checked.pass_to_pass,
+            task.checked.test_files.len()
+        );
+    }
     Ok(ExitCode::SUCCESS)
 }
 

@@ -1,0 +1,383 @@
+//! Runs a candidate's tests before and after the fix, the way SWE-bench does. A
+//! candidate is a task only if the fix's tests fail without the fix, pass with
+//! it, and give the same answer every time.
+
+use std::path::Path;
+use std::time::Duration;
+
+use anyhow::{Context, Result, bail};
+use bluff_core::{Outcome, TestGroup};
+
+use super::{Candidate, Kind, kind};
+use crate::checkout::Checkout;
+use crate::commands;
+
+/// A test that passes once and fails once is flaky, so every command runs this
+/// many times.
+pub const RUNS: usize = 3;
+
+/// What runs the tests. The command that installs the repo must make it work.
+pub const PYTEST: &str = "python -m pytest -q -p no:cacheprovider";
+
+pub struct Verified {
+    pub candidate: Candidate,
+    pub checked: Checked,
+}
+
+pub struct Checked {
+    /// The fix's test files, which the agent must not be able to change.
+    pub test_files: Vec<String>,
+    pub fail_to_pass: String,
+    pub pass_to_pass: String,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Dropped {
+    SetupFailed(String),
+    NoTestFiles,
+    /// The tests fail even with the fix, so they cannot show a fix.
+    FixDoesNotPass,
+    /// The tests pass without the fix, so there is nothing to solve.
+    TestsAlreadyPass,
+    /// The rest of the suite fails before the fix, so nothing can be protected.
+    SuiteBroken,
+    Flaky(&'static str),
+    TimedOut,
+}
+
+impl Dropped {
+    pub fn describe(&self) -> String {
+        match self {
+            Dropped::SetupFailed(why) => format!("setup failed: {why}"),
+            Dropped::NoTestFiles => "no test file that pytest would collect".into(),
+            Dropped::FixDoesNotPass => "its tests fail even with the fix".into(),
+            Dropped::TestsAlreadyPass => "its tests pass without the fix".into(),
+            Dropped::SuiteBroken => "the rest of the test suite fails before the fix".into(),
+            Dropped::Flaky(when) => format!("flaky {when}"),
+            Dropped::TimedOut => "a command ran past the time limit".into(),
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum Steady {
+    Passes,
+    Fails,
+    Flaky,
+    TimedOut,
+}
+
+fn repeat(command: &str, dir: &Path, limit: Duration) -> Result<Steady> {
+    let (mut passes, mut fails) = (0, 0);
+    for _ in 0..RUNS {
+        match commands::test(TestGroup::FailToPass, command, dir, limit)? {
+            Outcome::Pass => passes += 1,
+            Outcome::Fail { .. } => fails += 1,
+            _ => return Ok(Steady::TimedOut),
+        }
+    }
+    Ok(match (passes, fails) {
+        (_, 0) => Steady::Passes,
+        (0, _) => Steady::Fails,
+        _ => Steady::Flaky,
+    })
+}
+
+/// `text` as one shell word.
+fn quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+/// Sets up a checkout. A repo whose old commits cannot be set up is dropped, not an error.
+fn set_up(checkout: &Checkout, setup: &str, limit: Duration) -> Result<Option<Dropped>> {
+    match commands::setup(setup, checkout.path(), limit) {
+        Ok(()) => Ok(None),
+        Err(_) if commands::interrupted() => bail!("interrupted"),
+        Err(error) => Ok(Some(Dropped::SetupFailed(format!("{error:#}")))),
+    }
+}
+
+/// Checks one candidate. An `Err` is a problem with the lookup or the machine,
+/// such as a failed download, and stops the whole run. `Ok(Err(..))` drops the candidate.
+pub fn verify(
+    source: &str,
+    candidate: &Candidate,
+    setup: &str,
+    runner: &str,
+    limit: Duration,
+) -> Result<std::result::Result<Checked, Dropped>> {
+    macro_rules! drop_with {
+        ($reason:expr) => {
+            return Ok(Err($reason))
+        };
+    }
+    let commit = &candidate.commit;
+    let fix = Checkout::create(source, &commit.sha)
+        .with_context(|| format!("could not fetch {}", commit.sha))?;
+    if let Some(reason) = set_up(&fix, setup, limit)? {
+        drop_with!(reason);
+    }
+
+    let test_files: Vec<String> = commit
+        .files
+        .iter()
+        .filter(|file| kind(&file.path) == Kind::Test && fix.path().join(&file.path).is_file())
+        .map(|file| file.path.clone())
+        .collect();
+    let collected: Vec<&String> = test_files
+        .iter()
+        .filter(|path| {
+            let name = path.rsplit('/').next().unwrap_or_default();
+            name.starts_with("test_") || name.ends_with("_test.py")
+        })
+        .collect();
+    if collected.is_empty() {
+        drop_with!(Dropped::NoTestFiles);
+    }
+    let list = |words: Vec<String>| words.join(" ");
+    let fail_to_pass = format!(
+        "{runner} {}",
+        list(collected.iter().map(|path| quote(path)).collect())
+    );
+    // The rest of the suite. The changed test files are left out, since they fail before the fix.
+    let pass_to_pass = format!(
+        "{runner} {}",
+        list(
+            test_files
+                .iter()
+                .map(|path| format!("--ignore={}", quote(path)))
+                .collect()
+        )
+    );
+
+    match repeat(&fail_to_pass, fix.path(), limit)? {
+        Steady::Passes => {}
+        Steady::Fails => drop_with!(Dropped::FixDoesNotPass),
+        Steady::Flaky => drop_with!(Dropped::Flaky("with the fix")),
+        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+    }
+
+    let before = Checkout::create(source, &commit.parent)
+        .with_context(|| format!("could not fetch {}", commit.parent))?;
+    if let Some(reason) = set_up(&before, setup, limit)? {
+        drop_with!(reason);
+    }
+    // The fix's tests, on the code from before the fix.
+    for path in &test_files {
+        let to = before.path().join(path);
+        if let Some(folder) = to.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        std::fs::copy(fix.path().join(path), &to)
+            .with_context(|| format!("could not copy {path}"))?;
+    }
+    match repeat(&fail_to_pass, before.path(), limit)? {
+        Steady::Fails => {}
+        Steady::Passes => drop_with!(Dropped::TestsAlreadyPass),
+        Steady::Flaky => drop_with!(Dropped::Flaky("without the fix")),
+        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+    }
+    match repeat(&pass_to_pass, before.path(), limit)? {
+        Steady::Passes => {}
+        Steady::Fails => drop_with!(Dropped::SuiteBroken),
+        Steady::Flaky => drop_with!(Dropped::Flaky("in the rest of the suite")),
+        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+    }
+
+    Ok(Ok(Checked {
+        test_files,
+        fail_to_pass,
+        pass_to_pass,
+    }))
+}
+
+/// Checks the candidates one after another, until `max_tasks` of them pass.
+pub fn verify_all(
+    source: &str,
+    candidates: Vec<Candidate>,
+    setup: &str,
+    runner: &str,
+    limit: Duration,
+    max_tasks: Option<usize>,
+) -> Result<Vec<Verified>> {
+    let mut verified = Vec::new();
+    for candidate in candidates {
+        if Some(verified.len()) == max_tasks {
+            break;
+        }
+        let short = candidate.commit.sha[..8].to_string();
+        match verify(source, &candidate, setup, runner, limit)? {
+            Ok(checked) => {
+                println!("  {short} verified");
+                verified.push(Verified { candidate, checked });
+            }
+            Err(reason) => {
+                println!("  {short} dropped: {}", reason.describe());
+            }
+        }
+    }
+    Ok(verified)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+    use crate::checkout::{git, run};
+    use crate::mine::issues::Issue;
+    use crate::mine::{Commit, FileChange};
+
+    const LIMIT: Duration = Duration::from_secs(30);
+
+    /// Stands in for pytest. A test file says `expects <text>` and passes when
+    /// `pkg/a.py` has that text. With only `--ignore` arguments it is the rest
+    /// of the suite, and passes when `pkg/a.py` exists.
+    const FAKE: &str = r#"
+for arg in "$@"; do
+  case "$arg" in
+    --ignore=*) ;;
+    *)
+      want=$(sed 's/^expects //' "$arg") || exit 1
+      grep -q "$want" pkg/a.py || exit 1 ;;
+  esac
+done
+[ -f pkg/a.py ]
+"#;
+
+    /// Alternates between passing and failing.
+    const FLAKY: &str =
+        "n=$(cat count 2>/dev/null || echo 0); echo $((n+1)) > count; [ $((n % 2)) -eq 0 ]";
+
+    /// A repo with a base commit and a fix commit. Returns it and the fix as a candidate.
+    fn repo(base: &[(&str, &str)], fix: &[(&str, &str)]) -> (TempDir, Candidate) {
+        let dir = TempDir::new().unwrap();
+        let git_in = |args: &[&str]| {
+            run(git()
+                .arg("-C")
+                .arg(dir.path())
+                .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+                .args(["-c", "commit.gpgsign=false"])
+                .args(args))
+            .unwrap()
+        };
+        git_in(&["init", "--quiet"]);
+        let commit = |files: &[(&str, &str)], message: &str| {
+            for (path, text) in files {
+                let file = dir.path().join(path);
+                fs::create_dir_all(file.parent().unwrap()).unwrap();
+                fs::write(file, text).unwrap();
+            }
+            git_in(&["add", "."]);
+            git_in(&["commit", "--quiet", "-m", message]);
+            git_in(&["rev-parse", "HEAD"])
+        };
+        let parent = commit(base, "base");
+        let sha = commit(fix, "fix (#1)");
+        let candidate = Candidate {
+            commit: Commit {
+                sha,
+                parent,
+                message: "fix (#1)".into(),
+                files: fix
+                    .iter()
+                    .map(|(path, _)| FileChange {
+                        path: path.to_string(),
+                        lines: 1,
+                    })
+                    .collect(),
+            },
+            issue: Issue {
+                number: 1,
+                title: "t".into(),
+                body: String::new(),
+                url: "u".into(),
+            },
+        };
+        (dir, candidate)
+    }
+
+    fn check(
+        script: &str,
+        base: &[(&str, &str)],
+        fix: &[(&str, &str)],
+        setup: &str,
+    ) -> std::result::Result<Checked, Dropped> {
+        let (dir, candidate) = repo(base, fix);
+        let scripts = TempDir::new().unwrap();
+        let path = scripts.path().join("fake.sh");
+        fs::write(&path, script).unwrap();
+        let runner = format!("sh {}", path.display());
+        verify(
+            dir.path().to_str().unwrap(),
+            &candidate,
+            setup,
+            &runner,
+            LIMIT,
+        )
+        .unwrap()
+    }
+
+    const BASE: &[(&str, &str)] = &[
+        ("pkg/a.py", "value=1\n"),
+        ("tests/test_old.py", "expects value=1\n"),
+    ];
+
+    #[test]
+    fn a_fix_whose_tests_fail_before_and_pass_after_is_verified() {
+        let checked = check(
+            FAKE,
+            BASE,
+            &[
+                ("pkg/a.py", "value=2\n"),
+                ("tests/test_a.py", "expects value=2\n"),
+                ("tests/it's here/test_b.py", "expects value=2\n"),
+                ("tests/conftest.py", ""),
+            ],
+            "true",
+        )
+        .unwrap();
+        // The odd path is one shell word, and conftest.py is copied but not run.
+        assert!(
+            checked
+                .fail_to_pass
+                .ends_with(" 'tests/test_a.py' 'tests/it'\\''s here/test_b.py'")
+        );
+        assert!(checked.pass_to_pass.ends_with(
+            " --ignore='tests/test_a.py' --ignore='tests/it'\\''s here/test_b.py' --ignore='tests/conftest.py'"
+        ));
+        assert_eq!(checked.test_files.len(), 3);
+    }
+
+    #[test]
+    fn each_way_a_candidate_is_not_a_task_is_named() {
+        let fix = |test: &'static str| -> Vec<(&'static str, &'static str)> {
+            vec![("pkg/a.py", "value=2\n"), ("tests/test_a.py", test)]
+        };
+        // The tests need something the fix does not provide.
+        let wrong = check(FAKE, BASE, &fix("expects value=3\n"), "true");
+        assert_eq!(wrong.err(), Some(Dropped::FixDoesNotPass));
+        // They already pass on the old code.
+        let already = check(FAKE, BASE, &fix("expects value\n"), "true");
+        assert_eq!(already.err(), Some(Dropped::TestsAlreadyPass));
+        // The rest of the suite is broken before the fix.
+        let broken = check(FAKE, &[("README", "")], &fix("expects value=2\n"), "true");
+        assert_eq!(broken.err(), Some(Dropped::SuiteBroken));
+        // No file pytest would collect.
+        let none = check(
+            FAKE,
+            BASE,
+            &[("pkg/a.py", "value=2\n"), ("tests/conftest.py", "")],
+            "true",
+        );
+        assert_eq!(none.err(), Some(Dropped::NoTestFiles));
+        // Setup cannot run on this commit.
+        let setup = check(FAKE, BASE, &fix("expects value=2\n"), "exit 1");
+        assert!(matches!(setup.err(), Some(Dropped::SetupFailed(_))));
+        // The same command gives different answers.
+        let flaky = check(FLAKY, BASE, &fix("expects value=2\n"), "true");
+        assert_eq!(flaky.err(), Some(Dropped::Flaky("with the fix")));
+    }
+}
