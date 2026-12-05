@@ -31,6 +31,30 @@ pub struct Config {
     /// the task, so the task stays the same.
     #[serde(default)]
     pub append_system_prompt: Option<String>,
+    /// Runs another agent in place of Claude Code. With it, `model` is only a
+    /// label for the results, and the agent runs without a sandbox.
+    #[serde(default)]
+    pub custom_agent: Option<CustomAgent>,
+}
+
+/// An agent other than Claude Code, started with a command.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustomAgent {
+    /// The program and its arguments. `{instruction}` in any of them is replaced
+    /// by the task's instruction. Without it, the instruction goes in on stdin.
+    pub command: Vec<String>,
+    /// Prints the agent's version, on its last line. Results made by different
+    /// versions are never pooled, so the version must be known.
+    pub version_command: Vec<String>,
+    /// Exit codes that mean the agent stopped by itself and its work can be
+    /// tested. Any other code is a crash.
+    #[serde(default = "zero")]
+    pub finished_exit_codes: Vec<i32>,
+}
+
+fn zero() -> Vec<i32> {
+    vec![0]
 }
 
 impl Default for Config {
@@ -39,6 +63,7 @@ impl Default for Config {
             id: "default".into(),
             model: DEFAULT_MODEL.into(),
             append_system_prompt: None,
+            custom_agent: None,
         }
     }
 }
@@ -58,6 +83,28 @@ impl Config {
             ensure!(
                 !prompt.trim().is_empty(),
                 "append_system_prompt is empty: leave it out instead"
+            );
+        }
+        if let Some(custom) = &self.custom_agent {
+            ensure!(
+                self.append_system_prompt.is_none(),
+                "append_system_prompt only works for Claude Code: put it in custom_agent.command instead"
+            );
+            for (name, words) in [
+                ("command", &custom.command),
+                ("version_command", &custom.version_command),
+            ] {
+                // The program is the first word, so a leading `-` would be an option to `env`-like wrappers.
+                ensure!(
+                    words
+                        .first()
+                        .is_some_and(|program| !program.is_empty() && !program.starts_with('-')),
+                    "custom_agent.{name} must start with the program to run"
+                );
+            }
+            ensure!(
+                !custom.finished_exit_codes.is_empty(),
+                "custom_agent.finished_exit_codes is empty: leave it out for the default of 0"
             );
         }
         Ok(())
@@ -282,6 +329,40 @@ mod tests {
     #[test]
     fn a_config_that_could_be_misread_is_refused() {
         assert!(Config::default().check().is_ok());
+        let custom = |command: &[&str], version: &[&str]| CustomAgent {
+            command: command.iter().map(|word| word.to_string()).collect(),
+            version_command: version.iter().map(|word| word.to_string()).collect(),
+            finished_exit_codes: vec![0],
+        };
+        let fine = Config {
+            custom_agent: Some(custom(&["agent", "{instruction}"], &["agent", "--version"])),
+            ..Config::default()
+        };
+        assert!(fine.check().is_ok());
+        for broken in [
+            custom(&[], &["agent", "--version"]),
+            custom(&["agent"], &[]),
+            custom(&["--agent"], &["agent", "--version"]),
+            custom(&["agent"], &[""]),
+        ] {
+            let config = Config {
+                custom_agent: Some(broken),
+                ..Config::default()
+            };
+            assert!(config.check().is_err(), "{config:?}");
+        }
+        let mut with_prompt = fine.clone();
+        with_prompt.append_system_prompt = Some("Be brief.".into());
+        assert!(with_prompt.check().is_err());
+        let mut no_codes = fine.clone();
+        no_codes
+            .custom_agent
+            .as_mut()
+            .unwrap()
+            .finished_exit_codes
+            .clear();
+        assert!(no_codes.check().is_err());
+
         let change: [Edit<Config>; 7] = [
             |c| c.id = "".into(),
             |c| c.id = "a/b".into(),

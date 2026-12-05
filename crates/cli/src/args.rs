@@ -3,9 +3,9 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, bail, ensure};
 
 const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--trials N] \
-                     [--max-usd DOLLARS]\n       \
+                     [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
-                     --trials N [--max-usd DOLLARS]\n       \
+                     --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
                      [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
                      bluff summary <batch-folder>";
@@ -53,6 +53,9 @@ pub struct CompareArgs {
     /// How many runs each config holds in total, counting ones saved earlier.
     pub trials: usize,
     pub max_usd: Option<f64>,
+    /// How long one setup or test command may run. Building a big repo can take
+    /// longer than the default.
+    pub command_limit_secs: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -64,6 +67,7 @@ pub struct Args {
     pub trials: usize,
     /// The most this command may spend before it stops starting runs.
     pub max_usd: Option<f64>,
+    pub command_limit_secs: Option<u64>,
 }
 
 pub fn parse(args: &[String]) -> Result<Command> {
@@ -186,6 +190,7 @@ fn parse_compare(args: &[String]) -> Result<CompareArgs> {
             .trials
             .context("--trials is needed: how many runs each config gets")?,
         max_usd: flags.max_usd,
+        command_limit_secs: flags.command_limit_secs,
     })
 }
 
@@ -201,6 +206,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
         config: flags.config,
         trials: flags.trials.unwrap_or(1),
         max_usd: flags.max_usd,
+        command_limit_secs: flags.command_limit_secs,
     })
 }
 
@@ -208,6 +214,7 @@ struct Flags {
     config: Option<PathBuf>,
     trials: Option<usize>,
     max_usd: Option<f64>,
+    command_limit_secs: Option<u64>,
 }
 
 /// The `--name value` pairs after the positional words.
@@ -216,6 +223,7 @@ fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
     let mut config = None;
     let mut trials = None;
     let mut max_usd = None;
+    let mut command_limit_secs = None;
     while let Some(flag) = args.next() {
         let value = args
             .next()
@@ -236,6 +244,15 @@ fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
                 let amount = amount.filter(|amount| amount.is_finite() && *amount > 0.0);
                 max_usd = Some(amount.context("--max-usd must be a number of dollars above 0")?);
             }
+            "--command-limit-secs" => {
+                ensure!(
+                    command_limit_secs.is_none(),
+                    "--command-limit-secs was given twice"
+                );
+                let secs = value.parse::<u64>().ok().filter(|secs| *secs > 0);
+                command_limit_secs =
+                    Some(secs.context("--command-limit-secs must be a whole number, 1 or more")?);
+            }
             other => bail!("unknown option `{other}`, {USAGE}"),
         }
     }
@@ -243,6 +260,7 @@ fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
         config,
         trials,
         max_usd,
+        command_limit_secs,
     })
 }
 
@@ -269,6 +287,9 @@ mod tests {
         let args = parse_words("run t.toml --trials 10 --max-usd 0.5").unwrap();
         assert_eq!((args.trials, args.max_usd), (10, Some(0.5)));
         assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
+        assert_eq!(parse_words("run t.toml").unwrap().command_limit_secs, None);
+        let slow = parse_words("run t.toml --command-limit-secs 3000").unwrap();
+        assert_eq!(slow.command_limit_secs, Some(3000));
         let args = parse_words("run t.toml --config c.toml").unwrap();
         assert_eq!(args.config, Some("c.toml".into()));
         let mine = parse_line("mine owner/name --scan 50").unwrap();
@@ -351,6 +372,8 @@ mod tests {
             "run t.toml --max-usd inf",
             "run t.toml --max-usd $5",
             "run t.toml --max-usd 1 --max-usd 2",
+            "run t.toml --command-limit-secs 0",
+            "run t.toml --command-limit-secs 5 --command-limit-secs 6",
             "mine",
             "mine --scan 5",
             "mine r --scan 0",

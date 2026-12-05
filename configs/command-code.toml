@@ -1,0 +1,21 @@
+# Command Code through the generic adapter. It runs WITHOUT a sandbox, with your
+# environment and network, and `--yolo` lets it do anything in the task folder.
+# Results from it must not be compared with Claude Code's as if the setups were equal.
+id = "command-code"
+# Only a label for the results. Add `-m <model>` to the command to choose one.
+model = "command-code"
+
+[custom_agent]
+command = [
+    "command-code",
+    "--print", "{instruction}",
+    "--yolo",
+    "--trust",
+    "--no-session",
+    "--skip-onboarding",
+    "--no-auto-update",
+    "--max-turns", "50",
+]
+version_command = ["command-code", "--version", "--no-auto-update"]
+# 8 is Command Code's exit code for reaching --max-turns. Its work can still be tested.
+finished_exit_codes = [0, 8]

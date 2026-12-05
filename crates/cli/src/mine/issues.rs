@@ -25,9 +25,10 @@ pub struct Issue {
 impl Issue {
     /// What the agent is told to do.
     pub fn instruction(&self) -> String {
+        // GitHub keeps the Windows line breaks people type.
         format!("{}\n\n{}", self.title.trim(), self.body.trim())
             .trim()
-            .to_string()
+            .replace("\r\n", "\n")
     }
 }
 
@@ -444,6 +445,11 @@ esac
         };
         assert_eq!(closes[0].number, 9);
         assert_eq!(closes[0].instruction(), "Real bug\n\nIt breaks");
+        let windows = Issue {
+            body: "a\r\nb\r\n".into(),
+            ..issue(1)
+        };
+        assert_eq!(windows.instruction(), "issue 1\n\na\nb");
         assert!(matches!(gh.look_up(3).unwrap(), Found::Nothing));
         // Being logged out is an error, and must not look like a missing issue.
         assert!(

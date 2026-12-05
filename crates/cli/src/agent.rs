@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use bluff_core::{AgentInfo, Config};
+use bluff_core::{AgentInfo, Config, CustomAgent};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
@@ -75,6 +75,14 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 
 /// Everything above as one text, for the runner fingerprint.
 pub fn settings_text(config: &Config) -> String {
+    if let Some(custom) = &config.custom_agent {
+        return format!(
+            "custom agent\n{}\n{}\n{:?}",
+            custom.command.join("\0"),
+            custom.version_command.join("\0"),
+            custom.finished_exit_codes
+        );
+    }
     let environment: Vec<String> = ENVIRONMENT
         .iter()
         .map(|(name, value)| format!("{name}={value}"))
@@ -150,6 +158,147 @@ pub fn installed_version(program: &Path) -> Result<String> {
     Ok(version.to_string())
 }
 
+/// The version a config's agent has, as safe text for a folder name.
+pub fn version_for(program: &Path, config: &Config) -> Result<String> {
+    match &config.custom_agent {
+        Some(custom) => custom_version(custom),
+        None => installed_version(program),
+    }
+}
+
+/// What the results of a run say the version is. For a custom agent, it says
+/// there was no sandbox, so such results are never taken for Claude Code's.
+pub fn reported_version(config: &Config, version: &str) -> String {
+    match &config.custom_agent {
+        Some(_) => format!("{version} (no sandbox)"),
+        None => version.to_string(),
+    }
+}
+
+/// The last line `version_command` prints. An agent may print a notice first, such as
+/// that it updated itself.
+fn custom_version(custom: &CustomAgent) -> Result<String> {
+    let program = &custom.version_command[0];
+    let output = Command::new(program)
+        .args(&custom.version_command[1..])
+        .output()
+        .with_context(|| format!("could not start {program}"))?;
+    if !output.status.success() {
+        bail!("{} failed", custom.version_command.join(" "));
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let line = text
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty());
+    // It becomes part of a folder name.
+    let version: String = line
+        .unwrap_or_default()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || ".+".contains(c) {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let version = version.trim_matches('-').to_string();
+    if version.is_empty() {
+        bail!("{} printed no version", custom.version_command.join(" "));
+    }
+    Ok(version)
+}
+
+/// Runs another agent on `instruction` inside `work`. It runs on your machine
+/// like any program, with your environment and network, so nothing is hidden
+/// from it. Everything it prints goes to `trace`.
+fn run_custom(
+    custom: &CustomAgent,
+    config: &Config,
+    instruction: &str,
+    work: &Path,
+    trace: &Path,
+    limit: Duration,
+) -> Result<AgentRun> {
+    if let Some(folder) = trace.parent() {
+        std::fs::create_dir_all(folder).context("could not create the results folder")?;
+    }
+    let version = reported_version(config, &custom_version(custom)?);
+    let output =
+        File::create_new(trace).with_context(|| format!("could not create {}", trace.display()))?;
+
+    // A word is replaced as a whole argument, so the text is never read as an option
+    // by us. Whether the agent reads it as one is up to the agent.
+    let in_arguments = custom.command.iter().any(|word| word.contains(INSTRUCTION));
+    let arguments: Vec<String> = custom
+        .command
+        .iter()
+        .map(|word| word.replace(INSTRUCTION, instruction))
+        .collect();
+    let mut command = Command::new(&arguments[0]);
+    command
+        .args(&arguments[1..])
+        .current_dir(work)
+        .stdout(output.try_clone()?)
+        .stderr(output)
+        .process_group(0);
+    if in_arguments {
+        command.stdin(std::process::Stdio::null());
+    } else {
+        let mut input = tempfile::tempfile().context("could not create the instruction file")?;
+        input.write_all(instruction.as_bytes())?;
+        input.rewind()?;
+        command.stdin(input);
+    }
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("could not start {}", arguments[0]))?;
+
+    let finished = commands::wait(&mut child, limit);
+    stop(&mut child)?;
+    if commands::interrupted() {
+        bail!("interrupted");
+    }
+    let end = match finished? {
+        None => AgentEnd::TimedOut,
+        Some(status)
+            if status
+                .code()
+                .is_some_and(|code| custom.finished_exit_codes.contains(&code)) =>
+        {
+            AgentEnd::Finished
+        }
+        Some(status) => {
+            let printed = std::fs::read(trace)?;
+            let printed = String::from_utf8_lossy(&printed);
+            let tail: String = printed
+                .chars()
+                .rev()
+                .take(2000)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            AgentEnd::Crashed {
+                stderr: format!("{status}\n{}", tail.trim()),
+            }
+        }
+    };
+    Ok(AgentRun {
+        info: AgentInfo {
+            model: config.model.clone(),
+            version,
+        },
+        end,
+        cost_usd: None,
+    })
+}
+
+/// Where the instruction goes in a custom agent's command.
+const INSTRUCTION: &str = "{instruction}";
+
 /// Runs Claude Code on `instruction` inside `work`, and writes everything it
 /// does to `trace`. An `Err` is a problem on our side, such as a failed login.
 pub fn run(
@@ -160,6 +309,9 @@ pub fn run(
     trace: &Path,
     limit: Duration,
 ) -> Result<AgentRun> {
+    if let Some(custom) = &config.custom_agent {
+        return run_custom(custom, config, instruction, work, trace, limit);
+    }
     if let Some(folder) = trace.parent() {
         std::fs::create_dir_all(folder).context("could not create the results folder")?;
     }
@@ -566,5 +718,136 @@ mod tests {
             thread::sleep(Duration::from_millis(20));
         }
         assert!(test_kill_process(command).is_err(), "the command survived");
+    }
+
+    /// A config whose agent is the shell script `script`, which gets the instruction
+    /// as its first argument, or on stdin when `in_arguments` is false.
+    fn custom(script: &str, in_arguments: bool, codes: &[i32]) -> Config {
+        let words = |list: &[&str]| list.iter().map(|word| word.to_string()).collect::<Vec<_>>();
+        let mut command = words(&["sh", "-c", script, "agent"]);
+        if in_arguments {
+            command.push("{instruction}".into());
+        }
+        Config {
+            custom_agent: Some(CustomAgent {
+                command,
+                // An update notice first, as Command Code prints one.
+                version_command: words(&["sh", "-c", "echo Updated 1 to 2; echo '1.2.3 beta'"]),
+                finished_exit_codes: codes.to_vec(),
+            }),
+            ..Config::default()
+        }
+    }
+
+    fn run_custom_agent(
+        config: &Config,
+        instruction: &str,
+        limit: Duration,
+    ) -> (TempDir, Result<AgentRun>) {
+        let dir = TempDir::new().unwrap();
+        let trace = dir.path().join("results/trace.jsonl");
+        let run = run(
+            Path::new("claude-is-not-used"),
+            config,
+            instruction,
+            dir.path(),
+            &trace,
+            limit,
+        );
+        (dir, run)
+    }
+
+    #[test]
+    fn a_custom_agent_gets_the_instruction_whole_and_is_marked_unsandboxed() {
+        // Spaces, quotes, a leading dash and a newline all arrive as written.
+        let instruction = "--odd 'text' \"quoted\" $HOME\nsecond line";
+        for (in_arguments, script) in [
+            (true, "printf %s \"$1\" > got; echo printed"),
+            (false, "cat > got; echo printed"),
+        ] {
+            let config = custom(script, in_arguments, &[0]);
+            let (dir, run) = run_custom_agent(&config, instruction, Duration::from_secs(10));
+            let run = run.unwrap();
+            assert!(matches!(run.end, AgentEnd::Finished), "{:?}", run.end);
+            // It ran in the task's folder.
+            assert_eq!(
+                fs::read_to_string(dir.path().join("got")).unwrap(),
+                instruction
+            );
+            assert!(
+                fs::read_to_string(dir.path().join("results/trace.jsonl"))
+                    .unwrap()
+                    .contains("printed")
+            );
+            // The notice before the version is not part of it.
+            assert_eq!(run.info.version, "1.2.3-beta (no sandbox)");
+            assert_eq!(run.info.model, config.model);
+            assert_eq!(run.cost_usd, None);
+        }
+    }
+
+    #[test]
+    fn a_custom_agents_exit_code_decides_how_it_ended() {
+        let end = |script: &str, codes: &[i32]| {
+            let config = custom(script, true, codes);
+            run_custom_agent(&config, "x", Duration::from_secs(10))
+                .1
+                .unwrap()
+                .end
+        };
+        assert!(matches!(end("exit 8", &[0, 8]), AgentEnd::Finished));
+        // A code that is not listed is a crash, and its output says why.
+        let crashed = end("echo boom >&2; exit 3", &[0, 8]);
+        assert!(matches!(crashed, AgentEnd::Crashed { stderr } if stderr.contains("boom")));
+        assert!(matches!(end("exit 8", &[0]), AgentEnd::Crashed { .. }));
+        let late = custom("sleep 30", true, &[0]);
+        let slow = run_custom_agent(&late, "x", Duration::from_millis(300))
+            .1
+            .unwrap();
+        assert!(matches!(slow.end, AgentEnd::TimedOut));
+    }
+
+    #[test]
+    fn a_custom_agent_that_cannot_start_or_name_its_version_is_our_problem() {
+        let mut config = custom("true", true, &[0]);
+        let agent = config.custom_agent.as_mut().unwrap();
+        agent.command[0] = "no-such-program-for-bluff".into();
+        assert!(
+            run_custom_agent(&config, "x", Duration::from_secs(5))
+                .1
+                .is_err()
+        );
+        for version_command in [["sh", "-c", "exit 1"], ["sh", "-c", "true"]] {
+            let mut config = custom("true", true, &[0]);
+            config.custom_agent.as_mut().unwrap().version_command =
+                version_command.map(String::from).to_vec();
+            assert!(
+                run_custom_agent(&config, "x", Duration::from_secs(5))
+                    .1
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn every_custom_agent_setting_is_in_the_fingerprint_text() {
+        let base = custom("true", true, &[0]);
+        let edit = |change: fn(&mut CustomAgent)| {
+            let mut config = base.clone();
+            change(config.custom_agent.as_mut().unwrap());
+            settings_text(&config)
+        };
+        let texts = [
+            settings_text(&base),
+            settings_text(&Config::default()),
+            edit(|c| c.command.push("--yolo".into())),
+            edit(|c| c.version_command.push("--x".into())),
+            edit(|c| c.finished_exit_codes.push(8)),
+        ];
+        for (i, first) in texts.iter().enumerate() {
+            for second in &texts[i + 1..] {
+                assert_ne!(first, second);
+            }
+        }
     }
 }

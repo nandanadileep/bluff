@@ -26,7 +26,7 @@ const COMMAND_LIMIT: Duration = Duration::from_secs(600);
 
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (task_path, configs, trials, max_usd) = match args::parse(&args)? {
+    let (task_path, configs, trials, max_usd, command_limit) = match args::parse(&args)? {
         args::Command::Summary(folder) => return show_summary(&folder),
         args::Command::Mine(args) => return mine_repo(&args),
         args::Command::Run(args) => {
@@ -34,7 +34,10 @@ fn main() -> Result<ExitCode> {
                 Some(path) => load_config(path)?,
                 None => Config::default(),
             };
-            (args.task, vec![config], args.trials, args.max_usd)
+            let limit = args
+                .command_limit_secs
+                .map_or(COMMAND_LIMIT, Duration::from_secs);
+            (args.task, vec![config], args.trials, args.max_usd, limit)
         }
         args::Command::Compare(args) => {
             let first = load_config(&args.first)?;
@@ -45,20 +48,31 @@ fn main() -> Result<ExitCode> {
                 "the two configs must have different ids, both are `{}`",
                 first.id
             );
-            (args.task, vec![first, second], args.trials, args.max_usd)
+            let limit = args
+                .command_limit_secs
+                .map_or(COMMAND_LIMIT, Duration::from_secs);
+            (
+                args.task,
+                vec![first, second],
+                args.trials,
+                args.max_usd,
+                limit,
+            )
         }
     };
     let tasks = load_tasks(&task_path, configs.len() == 2)?;
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
     // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
-    Ok(match run_batches(&tasks, &configs, trials, max_usd) {
-        Ok(code) => code,
-        Err(error) => {
-            println!("{}: {error:#}", label(&tasks));
-            ExitCode::from(2)
-        }
-    })
+    Ok(
+        match run_batches(&tasks, &configs, trials, max_usd, command_limit) {
+            Ok(code) => code,
+            Err(error) => {
+                println!("{}: {error:#}", label(&tasks));
+                ExitCode::from(2)
+            }
+        },
+    )
 }
 
 /// What starts a line of output: the task's id, or `bluff` for several tasks.
@@ -147,9 +161,28 @@ fn run_batches(
     configs: &[Config],
     trials: usize,
     max_usd: Option<f64>,
+    command_limit: Duration,
 ) -> Result<ExitCode> {
     let claude = Path::new("claude");
-    let version = agent::installed_version(claude)?;
+    // Each config can be a different agent, with its own version.
+    let versions: Vec<String> = configs
+        .iter()
+        .map(|config| agent::version_for(claude, config))
+        .collect::<Result<_>>()?;
+    for config in configs
+        .iter()
+        .filter(|config| config.custom_agent.is_some())
+    {
+        println!(
+            "{}: NOT SANDBOXED. `{}` is a custom agent: it runs directly on this machine, \
+             with your files, your environment and the network.",
+            config.id,
+            config
+                .custom_agent
+                .as_ref()
+                .map_or("", |custom| &custom.command[0]),
+        );
+    }
     let task_fingerprints: Vec<String> = tasks.iter().map(Task::fingerprint).collect();
     let runner_fingerprints: Vec<String> = configs
         .iter()
@@ -157,7 +190,7 @@ fn run_batches(
             hash_hex(&format!(
                 "{}\ncommand limit {}s",
                 agent::settings_text(config),
-                COMMAND_LIMIT.as_secs()
+                command_limit.as_secs()
             ))
         })
         .collect();
@@ -165,10 +198,12 @@ fn run_batches(
     // number `index` below is `task * configs + config`.
     let mut folders = Vec::new();
     for (task, task_fingerprint) in tasks.iter().zip(&task_fingerprints) {
-        for (config, runner_fingerprint) in configs.iter().zip(&runner_fingerprints) {
+        for (index, (config, runner_fingerprint)) in
+            configs.iter().zip(&runner_fingerprints).enumerate()
+        {
             let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
             let name = format!("{}-{}", task.id, config.id);
-            let folder = batch::folder_for(Path::new("results"), &name, &key, &version);
+            let folder = batch::folder_for(Path::new("results"), &name, &key, &versions[index]);
             println!("{}: batch in {}", task.id, folder.display());
             folders.push(folder);
         }
@@ -194,15 +229,17 @@ fn run_batches(
             &configs[config],
             &task_fingerprints[task],
             &runner_fingerprints[config],
+            command_limit,
             claude,
             run,
         )?;
-        // The folder is named after `claude --version`. A run that says otherwise
+        // The folder is named after the agent's version. A run that says otherwise
         // started after an update, and must not be counted in this folder.
         if let Some(agent) = result.as_ref().and_then(|result| result.agent.as_ref()) {
+            let expected = agent::reported_version(&configs[config], &versions[config]);
             ensure!(
-                agent.version == version,
-                "Claude Code reported version {} but `claude --version` said {version}",
+                agent.version == expected,
+                "the agent reported version {} but the version command said {expected}",
                 agent.version
             );
         }
@@ -281,6 +318,7 @@ fn one_run(
     config: &Config,
     task_fingerprint: &str,
     runner_fingerprint: &str,
+    command_limit: Duration,
     claude: &Path,
     folder: &Path,
 ) -> Result<Option<TrialResult>> {
@@ -289,7 +327,7 @@ fn one_run(
     let started = Instant::now();
     let mut agent = None;
     let mut cost_usd = None;
-    let graded = trial::attempt(task, COMMAND_LIMIT, |work| {
+    let graded = trial::attempt(task, command_limit, |work| {
         let run = agent::run(claude, config, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;
