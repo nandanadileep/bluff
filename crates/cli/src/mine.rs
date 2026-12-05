@@ -10,6 +10,7 @@ use crate::checkout::{git, run};
 
 pub mod issues;
 pub mod verify;
+pub mod write;
 
 use issues::Issue;
 

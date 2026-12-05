@@ -73,11 +73,12 @@ fn label(tasks: &[Task]) -> &str {
 fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     commands::catch_interrupts()?;
     let (commits, mut funnel) = mine::scan(&args.repo, args.scan)?;
-    let candidates = if commits.is_empty() {
-        Vec::new()
+    let (candidates, github) = if commits.is_empty() {
+        (Vec::new(), None)
     } else {
         let (owner, name) = mine::issues::github_of(&args.repo)?;
-        mine::issues::attach(commits, &mine::issues::Gh::new("gh", &owner, &name))?
+        let gh = mine::issues::Gh::new("gh", &owner, &name);
+        (mine::issues::attach(commits, &gh)?, Some((owner, name)))
     };
     funnel.with_issue = candidates.len();
     let Some(setup) = &args.setup else {
@@ -103,15 +104,14 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     funnel.verified = Some(verified.len());
     let kept: Vec<&mine::Candidate> = verified.iter().map(|task| &task.candidate).collect();
     mine::print(&kept, &funnel);
-    for task in &verified {
-        println!(
-            "  {}: fail_to_pass `{}`, pass_to_pass `{}`, protects {} test files",
-            &task.candidate.commit.sha[..8],
-            task.checked.fail_to_pass,
-            task.checked.pass_to_pass,
-            task.checked.test_files.len()
-        );
-    }
+    let Some((owner, name)) = github.filter(|_| !verified.is_empty()) else {
+        println!("no task passed verification, so no file was written");
+        return Ok(ExitCode::SUCCESS);
+    };
+    let out = args.out.as_deref().unwrap_or(Path::new("tasks-mined"));
+    let url = format!("https://github.com/{owner}/{name}");
+    let written = mine::write::write_all(out, &name, &url, setup, &verified)?;
+    println!("wrote {} task files to {}", written.len(), out.display());
     Ok(ExitCode::SUCCESS)
 }
 

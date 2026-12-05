@@ -6,7 +6,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--tria
                      [--max-usd DOLLARS]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS]\n       \
-                     bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N]\n       \
+                     bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -33,6 +33,8 @@ pub struct MineArgs {
     pub pytest: Option<String>,
     /// Stop after this many tasks pass verification.
     pub max_tasks: Option<usize>,
+    /// The folder the task files go to.
+    pub out: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,7 +76,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
     let Some(repo) = args.get(1).filter(|repo| !repo.starts_with('-')) else {
         bail!(USAGE);
     };
-    let (mut scan, mut setup, mut pytest, mut max_tasks) = (None, None, None, None);
+    let (mut scan, mut setup, mut pytest, mut max_tasks, mut out) = (None, None, None, None, None);
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
         let value = rest
@@ -99,12 +101,16 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
                 let count = value.parse::<usize>().ok().filter(|count| *count > 0);
                 max_tasks = Some(count.context("--max-tasks must be a whole number, 1 or more")?);
             }
+            "--out" => {
+                ensure!(out.is_none(), "--out was given twice");
+                out = Some(PathBuf::from(value));
+            }
             other => bail!("unknown option `{other}`, {USAGE}"),
         }
     }
     ensure!(
-        setup.is_some() || (pytest.is_none() && max_tasks.is_none()),
-        "--pytest and --max-tasks only apply when --setup is given, since nothing is verified without it"
+        setup.is_some() || (pytest.is_none() && max_tasks.is_none() && out.is_none()),
+        "--pytest, --max-tasks and --out only apply when --setup is given, since nothing is verified without it"
     );
     Ok(MineArgs {
         repo: repo.clone(),
@@ -112,6 +118,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         setup,
         pytest,
         max_tasks,
+        out,
     })
 }
 
@@ -222,6 +229,7 @@ mod tests {
             setup: None,
             pytest: None,
             max_tasks: None,
+            out: None,
         };
         assert_eq!(mine, Command::Mine(expected));
         let verifying = parse_line("mine r --setup pip-install --pytest x --max-tasks 4").unwrap();
@@ -288,6 +296,7 @@ mod tests {
             "mine r --max 3",
             "mine r --max-tasks 3",
             "mine r --pytest x",
+            "mine r --out d",
             "mine r --setup a --max-tasks 0",
             "mine r --setup a --setup b",
             "summary",

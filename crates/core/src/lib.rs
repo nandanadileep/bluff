@@ -65,7 +65,7 @@ impl Config {
 }
 
 /// One task, as written in a `tasks/*.toml` file.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Task {
     pub id: String,
@@ -87,7 +87,7 @@ pub struct Task {
     /// Full commit SHA to take the files matching `protected_paths` from, when
     /// the tests are written in a later commit than `base_commit`, as a fix's
     /// tests are. The agent never sees them. Nothing else of that commit is fetched.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_commit: Option<String>,
     pub timeout_secs: u64,
 }
