@@ -13,13 +13,18 @@ pub struct Checkout {
     dir: TempDir,
 }
 
+/// git also accepts branch names and short SHAs, which can change meaning later.
+fn check_sha(name: &str, sha: &str) -> Result<()> {
+    ensure!(
+        sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{name} must be a full 40-character commit SHA, got `{sha}`"
+    );
+    Ok(())
+}
+
 impl Checkout {
     pub fn create(repo: &str, base_commit: &str) -> Result<Self> {
-        // git also accepts branch names and short SHAs, which can change meaning later.
-        ensure!(
-            base_commit.len() == 40 && base_commit.bytes().all(|b| b.is_ascii_hexdigit()),
-            "base_commit must be a full 40-character commit SHA, got `{base_commit}`"
-        );
+        check_sha("base_commit", base_commit)?;
 
         let dir = TempDir::with_prefix("bluff-").context("could not create a temporary folder")?;
         let git_dir = dir.path().join(".git");
@@ -43,6 +48,71 @@ impl Checkout {
         std::fs::remove_file(git_dir.join("FETCH_HEAD")).context("could not remove FETCH_HEAD")?;
 
         Ok(Self { dir })
+    }
+
+    /// Adds the files of `test_commit` that match `patterns` on top of the base
+    /// commit, as one new commit made here.
+    ///
+    /// The files go through a separate temporary repo, so the rest of
+    /// `test_commit`, which holds the fix, is never in this checkout's git data.
+    pub fn add_tests(&self, repo: &str, test_commit: &str, patterns: &[String]) -> Result<()> {
+        check_sha("test_commit", test_commit)?;
+        let staging =
+            TempDir::with_prefix("bluff-tests-").context("could not create a temporary folder")?;
+        let git_dir = staging.path().join(".git");
+        run(git().args(["init", "--quiet"]).arg(staging.path()))?;
+        run(git()
+            .arg("--git-dir")
+            .arg(&git_dir)
+            .args(["fetch", "--quiet", "--no-tags", "--"])
+            .arg(repo)
+            .arg(test_commit))?;
+        let staging_git = || {
+            let mut command = git();
+            command.arg("--git-dir").arg(&git_dir);
+            command
+        };
+        run(staging_git().args(["read-tree", test_commit]))?;
+        // A pattern that matches nothing here is fine: it may match files at the base commit.
+        let listed = run(staging_git()
+            .args(["ls-files", "-z", "--"])
+            .args(crate::changes::pathspecs(patterns)))?;
+        let files: Vec<&str> = listed.split('\0').filter(|file| !file.is_empty()).collect();
+        ensure!(
+            !files.is_empty(),
+            "test_commit has no file matching protected_paths"
+        );
+        run(staging_git()
+            .arg("--work-tree")
+            .arg(self.path())
+            .args(["checkout-index", "--force", "--"])
+            .args(&files))?;
+        for file in files {
+            // `:(literal)` so that a file name is never read as a pattern.
+            run(git()
+                .arg("-C")
+                .arg(self.path())
+                .args(["add", "--force", "--"])
+                .arg(format!(":(literal){file}")))?;
+        }
+        run(git()
+            .arg("-C")
+            .arg(self.path())
+            .args([
+                "-c",
+                "user.name=bluff",
+                "-c",
+                "user.email=bluff@example.invalid",
+            ])
+            .args([
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--quiet",
+                "--no-verify",
+            ])
+            .args(["-m", "add the tests"]))?;
+        Ok(())
     }
 
     pub fn path(&self) -> &Path {

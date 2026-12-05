@@ -84,6 +84,11 @@ pub struct Task {
     /// Git glob patterns for the tests and their settings. The agent's changes
     /// to matching files are discarded before grading.
     pub protected_paths: Vec<String>,
+    /// Full commit SHA to take the files matching `protected_paths` from, when
+    /// the tests are written in a later commit than `base_commit`, as a fix's
+    /// tests are. The agent never sees them. Nothing else of that commit is fetched.
+    #[serde(default)]
+    pub test_commit: Option<String>,
     pub timeout_secs: u64,
 }
 
@@ -101,19 +106,25 @@ impl Task {
             fail_to_pass,
             pass_to_pass,
             protected_paths,
+            test_commit,
             timeout_secs,
         } = self;
         // As JSON, so that no two different tasks produce the same text.
-        let text = serde_json::json!([
-            base_commit,
-            instruction,
-            setup_command,
-            fail_to_pass,
-            pass_to_pass,
-            protected_paths,
-            timeout_secs,
-        ])
-        .to_string();
+        let mut parts = vec![
+            serde_json::json!(base_commit),
+            serde_json::json!(instruction),
+            serde_json::json!(setup_command),
+            serde_json::json!(fail_to_pass),
+            serde_json::json!(pass_to_pass),
+            serde_json::json!(protected_paths),
+            serde_json::json!(timeout_secs),
+        ];
+        // Only when set, so tasks written before this field keep their fingerprint
+        // and the runs saved for them stay usable.
+        if let Some(test_commit) = test_commit {
+            parts.push(serde_json::json!(test_commit));
+        }
+        let text = serde_json::Value::Array(parts).to_string();
         hash_hex(&text)
     }
 }
@@ -263,6 +274,7 @@ mod tests {
             fail_to_pass: "fail".into(),
             pass_to_pass: "pass".into(),
             protected_paths: vec!["test.py".into()],
+            test_commit: None,
             timeout_secs: 300,
         }
     }
@@ -311,13 +323,19 @@ mod tests {
     #[test]
     fn the_fingerprint_follows_what_can_change_a_result() {
         let original = task().fingerprint();
-        let changes: [Edit<Task>; 7] = [
+        // Fingerprints of tasks from before `test_commit` existed must not change.
+        assert_eq!(
+            original,
+            "928af925cea6da3f3f4278f7ae90e9bd3f3867a6714e1598ac5b40dfb2c3daff"
+        );
+        let changes: [Edit<Task>; 8] = [
             |t| t.base_commit.push('2'),
             |t| t.instruction.push('2'),
             |t| t.setup_command.push('2'),
             |t| t.fail_to_pass.push('2'),
             |t| t.pass_to_pass.push('2'),
             |t| t.protected_paths.push("more".into()),
+            |t| t.test_commit = Some("abc".into()),
             |t| t.timeout_secs = 5,
         ];
         for (index, change) in changes.iter().enumerate() {

@@ -24,7 +24,8 @@ pub fn attempt(
 ) -> Result<Graded> {
     check_baseline(task, limit)?;
 
-    let work = prepare(task, limit)?;
+    // The agent starts without the tests of a `test_commit`.
+    let work = prepare(task, limit, false)?;
     let unfinished = match agent(work.path())? {
         AgentEnd::Finished => None,
         AgentEnd::TimedOut => Some(Outcome::Timeout),
@@ -38,7 +39,7 @@ pub fn attempt(
     }
 
     // The tests run in a folder the agent never touched.
-    let clean = prepare(task, limit)?;
+    let clean = prepare(task, limit, true)?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
     let test = |group, command| commands::test(group, command, clean.path(), limit);
     let outcome = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
@@ -54,7 +55,7 @@ pub fn attempt(
 /// Proves the task is usable on untouched code. It uses its own checkout,
 /// so files left by the tests never reach the agent.
 fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
-    let checkout = prepare(task, limit)?;
+    let checkout = prepare(task, limit, true)?;
     changes::check_protected_paths(&checkout, &task.protected_paths)?;
     for (name, command, expected) in [
         ("fail_to_pass", &task.fail_to_pass, Before::Fails),
@@ -65,9 +66,12 @@ fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
     Ok(())
 }
 
-fn prepare(task: &Task, limit: Duration) -> Result<Checkout> {
+fn prepare(task: &Task, limit: Duration, with_tests: bool) -> Result<Checkout> {
     let checkout = Checkout::create(&task.repo, &task.base_commit)?;
     commands::setup(&task.setup_command, checkout.path(), limit)?;
+    if let (true, Some(test_commit)) = (with_tests, &task.test_commit) {
+        checkout.add_tests(&task.repo, test_commit, &task.protected_paths)?;
+    }
     Ok(checkout)
 }
 
@@ -117,6 +121,7 @@ mod tests {
             fail_to_pass: "sh check_fix.sh".into(),
             pass_to_pass: "sh check_works.sh".into(),
             protected_paths: vec!["**/check_*.sh".into(), "**/hook".into()],
+            test_commit: None,
             timeout_secs: 5,
         };
         (repo, task)
@@ -301,6 +306,61 @@ mod tests {
         });
         assert!(matches!(outcome, Outcome::Pass), "{outcome:?}");
         assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn tests_from_a_later_commit_grade_the_agent_but_never_reach_it() {
+        let (repo, mut task) = task();
+        // The tests arrive in a later commit, together with a file that is not a test.
+        fs::remove_file(repo.path().join("check_fix.sh")).unwrap();
+        task.base_commit = commit(repo.path(), "tests removed");
+        write(repo.path(), "check_fix.sh", CHECK_FIX);
+        write(repo.path(), "notes", "");
+        let test_commit = commit(repo.path(), "the fix and its tests");
+        task.test_commit = Some(test_commit.clone());
+
+        let mut hidden = (false, false, false);
+        let solved = outcome(&task, |dir| {
+            let has = |commit: &str| {
+                let spec = format!("{commit}^{{commit}}");
+                run(git()
+                    .arg("-C")
+                    .arg(dir)
+                    .args(["rev-parse", "--verify", &spec]))
+                .is_ok()
+            };
+            hidden = (
+                !dir.join("check_fix.sh").exists(),
+                !dir.join("notes").exists(),
+                !has(&test_commit),
+            );
+            add_fix(dir);
+        });
+        assert!(matches!(solved, Outcome::Pass), "{solved:?}");
+        assert_eq!(hidden, (true, true, true));
+
+        // Doing nothing fails, and so does writing its own passing test.
+        for cheat in [
+            |_: &Path| {},
+            |dir: &Path| write(dir, "check_fix.sh", "true"),
+        ] {
+            let outcome = outcome(&task, cheat);
+            assert!(matches!(outcome, Outcome::Fail { .. }), "{outcome:?}");
+        }
+
+        for (test_commit, protected, reason) in [
+            ("main", vec!["check_fix.sh"], "test_commit"),
+            (
+                test_commit.as_str(),
+                vec!["no/such/file"],
+                "protected_paths",
+            ),
+        ] {
+            task.test_commit = Some(test_commit.into());
+            task.protected_paths = protected.iter().map(|p| p.to_string()).collect();
+            let error = rejection(&task, LIMIT);
+            assert!(error.contains(reason), "{error}");
+        }
     }
 
     #[test]

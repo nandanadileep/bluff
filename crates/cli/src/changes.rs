@@ -23,7 +23,7 @@ pub fn check_protected_paths(checkout: &Checkout, protected: &[String]) -> Resul
         .args(pathspecs(protected)))?;
     ensure!(
         !matched.is_empty(),
-        "protected_paths matches no file at base_commit"
+        "protected_paths matches no file at base_commit or test_commit"
     );
     Ok(())
 }
@@ -85,7 +85,7 @@ pub fn transfer(work: &Path, clean: &Checkout, protected: &[String]) -> Result<V
 
 /// `icase` because macOS ignores case in file names, so `Conftest.py` would
 /// be loaded as `conftest.py`.
-fn pathspecs(patterns: &[impl AsRef<str>]) -> Vec<String> {
+pub fn pathspecs(patterns: &[impl AsRef<str>]) -> Vec<String> {
     patterns
         .iter()
         .map(|pattern| format!(":(glob,icase){}", pattern.as_ref()))
