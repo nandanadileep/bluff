@@ -432,4 +432,59 @@ mod tests {
         assert!(scan("/no/such/repo", 10).is_err());
         assert!(scan(repo.to_str().unwrap(), 0).is_err());
     }
+
+    /// Everything `bluff mine` does and `bluff run` then needs, apart from the
+    /// agent and the network: a fix goes in, a task file comes out, and the file
+    /// grades an agent that does the work and one that does not.
+    #[test]
+    fn a_mined_task_file_grades_agents() {
+        use std::fs;
+
+        use crate::agent::AgentEnd;
+        use crate::mine::verify::tests::{BASE, FAKE, LIMIT, repo};
+        use crate::mine::verify::{Verified, verify};
+        use bluff_core::{Outcome, Task};
+
+        let fix = [
+            ("pkg/a.py", "value=2\n"),
+            ("tests/test_a.py", "expects value=2\n"),
+        ];
+        let (dir, candidate) = repo(BASE, &fix);
+        let scripts = tempfile::TempDir::new().unwrap();
+        let script = scripts.path().join("fake.sh");
+        fs::write(&script, FAKE).unwrap();
+        let runner = format!("sh {}", script.display());
+        let source = dir.path().to_str().unwrap();
+        let checked = verify(source, &candidate, "true", &runner, LIMIT)
+            .unwrap()
+            .unwrap();
+
+        let out = tempfile::TempDir::new().unwrap();
+        let verified = [Verified { candidate, checked }];
+        let url = "https://github.com/o/n";
+        let files = write::write_all(out.path(), "n", url, "true", &verified).unwrap();
+        // Read like `bluff run` reads it. Only the address is changed, to the local repo.
+        let mut task: Task = toml::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
+        assert_eq!(task.repo, url);
+        task.repo = source.to_string();
+
+        let outcome = |agent: fn(&std::path::Path)| {
+            crate::trial::attempt(&task, LIMIT, |work| {
+                agent(work);
+                Ok(AgentEnd::Finished)
+            })
+            .unwrap()
+            .outcome
+        };
+        let solved = outcome(|work| fs::write(work.join("pkg/a.py"), "value=2\n").unwrap());
+        assert!(matches!(solved, Outcome::Pass), "{solved:?}");
+        let idle = outcome(|_| {});
+        assert!(matches!(idle, Outcome::Fail { .. }), "{idle:?}");
+        // The agent cannot write the test it wants to pass.
+        let cheat = outcome(|work| {
+            fs::create_dir_all(work.join("tests")).unwrap();
+            fs::write(work.join("tests/test_a.py"), "expects value=1\n").unwrap();
+        });
+        assert!(matches!(cheat, Outcome::Fail { .. }), "{cheat:?}");
+    }
 }

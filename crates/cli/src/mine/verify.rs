@@ -220,7 +220,7 @@ pub fn verify_all(
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use std::fs;
 
     use tempfile::TempDir;
@@ -230,12 +230,12 @@ mod tests {
     use crate::mine::issues::Issue;
     use crate::mine::{Commit, FileChange};
 
-    const LIMIT: Duration = Duration::from_secs(30);
+    pub const LIMIT: Duration = Duration::from_secs(30);
 
     /// Stands in for pytest. A test file says `expects <text>` and passes when
     /// `pkg/a.py` has that text. With only `--ignore` arguments it is the rest
     /// of the suite, and passes when `pkg/a.py` exists.
-    const FAKE: &str = r#"
+    pub const FAKE: &str = r#"
 for arg in "$@"; do
   case "$arg" in
     --ignore=*) ;;
@@ -252,7 +252,7 @@ done
         "n=$(cat count 2>/dev/null || echo 0); echo $((n+1)) > count; [ $((n % 2)) -eq 0 ]";
 
     /// A repo with a base commit and a fix commit. Returns it and the fix as a candidate.
-    fn repo(base: &[(&str, &str)], fix: &[(&str, &str)]) -> (TempDir, Candidate) {
+    pub fn repo(base: &[(&str, &str)], fix: &[(&str, &str)]) -> (TempDir, Candidate) {
         let dir = TempDir::new().unwrap();
         let git_in = |args: &[&str]| {
             run(git()
@@ -320,7 +320,7 @@ done
         .unwrap()
     }
 
-    const BASE: &[(&str, &str)] = &[
+    pub const BASE: &[(&str, &str)] = &[
         ("pkg/a.py", "value=1\n"),
         ("tests/test_old.py", "expects value=1\n"),
     ];
