@@ -9,6 +9,8 @@ use crate::checkout::{Checkout, git, run, unlock};
 /// Compiled Python can replace a test while the test's source stays untouched.
 const NEVER_COPIED: [&str; 2] = ["**/__pycache__/**", "**/*.pyc"];
 
+const PATCH_LIMIT: usize = 1_000_000;
+
 /// Rejects a list that protects nothing, which would leave the tests open to the agent.
 pub fn check_protected_paths(checkout: &Checkout, protected: &[String]) -> Result<()> {
     // With no pattern at all, git would match every file.
@@ -81,6 +83,27 @@ pub fn transfer(work: &Path, clean: &Checkout, protected: &[String]) -> Result<V
         .arg(clean.path())
         .args(["read-tree", "--reset", "-u", &tree]))?;
     Ok(touched.lines().map(String::from).collect())
+}
+
+/// What the agent changed that reached `clean`, as a patch. Cut at `PATCH_LIMIT`
+/// bytes, so a build folder left behind cannot fill the disk.
+pub fn patch(clean: &Checkout) -> Result<String> {
+    let mut text = run(git().arg("-C").arg(clean.path()).args([
+        "diff",
+        "--cached",
+        "--no-renames",
+        "--no-color",
+        "HEAD",
+    ]))?;
+    if text.len() > PATCH_LIMIT {
+        let mut end = PATCH_LIMIT;
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push_str("\n[patch cut here, it was longer than the limit]");
+    }
+    Ok(text)
 }
 
 /// `icase` because macOS ignores case in file names, so `Conftest.py` would

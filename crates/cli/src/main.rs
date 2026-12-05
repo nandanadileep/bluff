@@ -344,6 +344,8 @@ fn one_run(
             reason: format!("{error:#}"),
         },
         protected_changes: Vec::new(),
+        patch: String::new(),
+        test_output: String::new(),
     });
     // A run cut short by Ctrl+C says nothing about the agent.
     if commands::interrupted() {
@@ -362,7 +364,29 @@ fn one_run(
         trace_path: trace.exists().then_some(trace),
     };
     describe(&result);
+    save_evidence(&result, &graded.patch, &graded.test_output, folder);
     Ok(Some(result))
+}
+
+/// Keeps what explains a verdict next to `result.json`: the agent's changes,
+/// and the end of what the tests printed. A failure to write them does not
+/// change the verdict.
+fn save_evidence(result: &TrialResult, patch: &str, test_output: &str, folder: &Path) {
+    /// Test output is long and the failures are at the end.
+    const OUTPUT_TAIL: usize = 30_000;
+    let tail = match test_output.char_indices().rev().nth(OUTPUT_TAIL) {
+        Some((start, _)) => &test_output[start..],
+        None => test_output,
+    };
+    for (name, text) in [("patch.diff", patch), ("grade.log", tail)] {
+        if text.is_empty() {
+            continue;
+        }
+        match std::fs::write(folder.join(name), format!("{text}\n")) {
+            Ok(()) => println!("{}: {name} in {}", result.task_id, folder.display()),
+            Err(error) => println!("{}: could not write {name}: {error}", result.task_id),
+        }
+    }
 }
 
 /// Prints what happened in one run. Saving is reported after this, so the

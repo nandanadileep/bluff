@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 use bluff_core::{Outcome, TestGroup};
 
 use super::{Candidate, Kind, kind};
-use crate::checkout::Checkout;
+use crate::checkout::{Checkout, git, run};
 use crate::commands;
 
 /// A test that passes once and fails once is flaky, so every command runs this
@@ -24,9 +24,51 @@ pub struct Verified {
     pub checked: Checked,
 }
 
+/// How much the fix's tests ask for. Many new tests for one issue probably check
+/// choices the issue never mentions. It points at tasks to read, it cannot clear one.
+#[derive(Debug, PartialEq)]
+pub struct Review {
+    pub test_functions: usize,
+    pub test_lines: u64,
+    pub source_lines: u64,
+}
+
+/// From this many new test functions on, a task is flagged.
+const MANY_TESTS: usize = 3;
+
+impl Review {
+    pub fn many_tests(&self) -> bool {
+        self.test_functions >= MANY_TESTS
+    }
+
+    pub fn describe(&self) -> String {
+        format!(
+            "the fix adds {} test functions ({} test lines changed) for {} source lines{}",
+            self.test_functions,
+            self.test_lines,
+            self.source_lines,
+            if self.many_tests() {
+                ", READ IT: many tests for one issue"
+            } else {
+                ""
+            }
+        )
+    }
+}
+
+/// The test functions a diff adds. Changed or removed old ones are not counted.
+fn added_test_functions(diff: &str) -> usize {
+    diff.lines()
+        .filter_map(|line| line.strip_prefix('+'))
+        .map(str::trim_start)
+        .filter(|line| line.starts_with("def test") || line.starts_with("async def test"))
+        .count()
+}
+
 pub struct Checked {
     /// The fix's test files, which the agent must not be able to change.
     pub test_files: Vec<String>,
+    pub review: Review,
     pub fail_to_pass: String,
     pub pass_to_pass: String,
 }
@@ -212,8 +254,34 @@ pub fn verify(
         Steady::TimedOut => drop_with!(Dropped::TimedOut),
     }
 
+    let diff = run(git()
+        .arg("-C")
+        .arg(fix.path())
+        .args([
+            "diff",
+            "-U0",
+            "--no-renames",
+            &commit.parent,
+            &commit.sha,
+            "--",
+        ])
+        .args(&test_files))?;
+    let lines_of = |wanted: Kind| -> u64 {
+        let in_kind = commit
+            .files
+            .iter()
+            .filter(|file| kind(&file.path) == wanted);
+        in_kind.map(|file| file.lines).sum()
+    };
+    let review = Review {
+        test_functions: added_test_functions(&diff),
+        test_lines: lines_of(Kind::Test),
+        source_lines: lines_of(Kind::Source),
+    };
+
     Ok(Ok(Checked {
         test_files,
+        review,
         fail_to_pass,
         pass_to_pass,
     }))
@@ -236,7 +304,7 @@ pub fn verify_all(
         let short = candidate.commit.sha[..8].to_string();
         match verify(source, &candidate, setup, runner, limit)? {
             Ok(checked) => {
-                println!("  {short} verified");
+                println!("  {short} verified: {}", checked.review.describe());
                 verified.push(Verified { candidate, checked });
             }
             Err(reason) => {
@@ -362,12 +430,23 @@ done
             &[
                 ("pkg/a.py", "value=2\n"),
                 ("tests/test_a.py", "expects value=2\n"),
-                ("tests/it's here/test_b.py", "expects value=2\n"),
+                (
+                    "tests/it's here/test_b.py",
+                    "expects value=2\n    def test_two(self): pass\n",
+                ),
                 ("tests/conftest.py", ""),
             ],
             "true",
         )
         .unwrap();
+        assert_eq!(
+            checked.review,
+            Review {
+                test_functions: 1,
+                test_lines: 3,
+                source_lines: 1
+            }
+        );
         // The odd path is one shell word, and conftest.py is copied but not run.
         assert!(
             checked
@@ -379,6 +458,25 @@ done
             " 'tests' --ignore='tests/test_a.py' --ignore='tests/it'\\''s here/test_b.py' --ignore='tests/conftest.py'"
         ));
         assert_eq!(checked.test_files.len(), 3);
+    }
+
+    #[test]
+    fn only_new_test_functions_are_counted() {
+        let diff = "\
+--- a/tests/test_a.py
++++ b/tests/test_a.py
+@@ -1,3 +1,9 @@
++def test_new():
++    def helper():
++    async def test_also_new():
++class TestThing:
++    def test_in_a_class(self):
+-def test_removed():
+ def test_unchanged():
++def testing_helper_is_still_a_test_name():
+";
+        // A removed or untouched test, or a helper that is not a test, is not counted.
+        assert_eq!(added_test_functions(diff), 4);
     }
 
     #[test]

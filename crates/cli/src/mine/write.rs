@@ -88,9 +88,10 @@ fn task_for(name: &str, url: &str, setup: &str, verified: &Verified) -> Task {
 fn render(url: &str, verified: &Verified, task: &Task) -> Result<String> {
     let commit = &verified.candidate.commit;
     Ok(format!(
-        "# Mined by bluff. The fix: {url}/commit/{}\n# The issue: {}\n{}",
+        "# Mined by bluff. The fix: {url}/commit/{}\n# The issue: {}\n# Review: {}\n{}",
         commit.sha,
         verified.candidate.issue.url,
+        verified.checked.review.describe(),
         toml::to_string_pretty(task)?
     ))
 }
@@ -128,7 +129,7 @@ mod tests {
     use super::*;
     use crate::checkout::{git, run};
     use crate::mine::issues::Issue;
-    use crate::mine::verify::Checked;
+    use crate::mine::verify::{Checked, Review};
     use crate::mine::{Candidate, Commit, FileChange};
 
     fn verified(changed: &[&str]) -> Verified {
@@ -154,6 +155,11 @@ mod tests {
                 },
             },
             checked: Checked {
+                review: Review {
+                    test_functions: 4,
+                    test_lines: 40,
+                    source_lines: 3,
+                },
                 test_files: vec!["tests/test_[1].py".into()],
                 fail_to_pass: "python -m pytest 'tests/test_[1].py'".into(),
                 pass_to_pass: "python -m pytest".into(),
@@ -185,6 +191,7 @@ mod tests {
             text.starts_with("# Mined by bluff. The fix: https://github.com/o/My.Repo/commit/aaaa")
         );
         assert!(text.contains("# The issue: https://github.com/o/n/issues/1"));
+        assert!(text.contains("# Review: the fix adds 4 test functions (40 test lines changed) for 3 source lines, READ IT"));
         // The fix changed pyproject.toml, so it is not protected, while the other settings are.
         assert!(
             !back

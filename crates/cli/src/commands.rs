@@ -80,10 +80,20 @@ pub fn check_before_agent(
 
 /// Runs after the agent. The command worked before it, so any failure now counts.
 pub fn test(group: TestGroup, command: &str, dir: &Path, limit: Duration) -> Result<Outcome> {
+    Ok(test_logged(group, command, dir, limit)?.0)
+}
+
+/// Like `test`, and also gives what the command printed, to show why it failed.
+pub fn test_logged(
+    group: TestGroup,
+    command: &str,
+    dir: &Path,
+    limit: Duration,
+) -> Result<(Outcome, String)> {
     Ok(match shell(command, dir, limit)? {
-        Run::Exited { status, .. } if status.success() => Outcome::Pass,
-        Run::Exited { .. } => Outcome::Fail { group },
-        Run::TimedOut => Outcome::Timeout,
+        Run::Exited { status, output } if status.success() => (Outcome::Pass, output),
+        Run::Exited { output, .. } => (Outcome::Fail { group }, output),
+        Run::TimedOut => (Outcome::Timeout, "ran past its time limit".into()),
     })
 }
 

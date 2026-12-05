@@ -13,6 +13,10 @@ pub struct Graded {
     pub outcome: Outcome,
     /// Protected files the agent changed. Those changes never reached the tests.
     pub protected_changes: Vec<String>,
+    /// What the agent changed that reached the tests. Empty when it never got that far.
+    pub patch: String,
+    /// What the last test command printed. Empty when no test ran.
+    pub test_output: String,
 }
 
 /// One run of a task. Every `Err` is a problem with our setup or the task,
@@ -35,20 +39,25 @@ pub fn attempt(
         return Ok(Graded {
             outcome,
             protected_changes: Vec::new(),
+            patch: String::new(),
+            test_output: String::new(),
         });
     }
 
     // The tests run in a folder the agent never touched.
     let clean = prepare(task, limit, true)?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
-    let test = |group, command| commands::test(group, command, clean.path(), limit);
-    let outcome = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
-        Outcome::Pass => test(TestGroup::PassToPass, &task.pass_to_pass)?,
+    let patch = changes::patch(&clean)?;
+    let test = |group, command| commands::test_logged(group, command, clean.path(), limit);
+    let (outcome, test_output) = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
+        (Outcome::Pass, _) => test(TestGroup::PassToPass, &task.pass_to_pass)?,
         other => other,
     };
     Ok(Graded {
         outcome,
         protected_changes,
+        patch,
+        test_output,
     })
 }
 
@@ -155,6 +164,22 @@ mod tests {
             Ok(_) => panic!("the task was accepted"),
             Err(error) => error.to_string(),
         }
+    }
+
+    #[test]
+    fn a_run_keeps_the_agents_changes_and_what_the_tests_printed() {
+        let (_repo, mut task) = task();
+        task.fail_to_pass = format!("echo test-said-this; {}", task.fail_to_pass);
+        let run = graded(&task, LIMIT, |dir| {
+            write(dir, "notes.txt", "agent-wrote-this");
+            // A protected file: its change never reaches the tests or the patch.
+            write(dir, "check_fix.sh", "exit 0");
+        })
+        .unwrap();
+        assert!(matches!(run.outcome, Outcome::Fail { .. }));
+        assert!(run.patch.contains("agent-wrote-this"), "{}", run.patch);
+        assert!(!run.patch.contains("check_fix.sh"), "{}", run.patch);
+        assert_eq!(run.test_output, "test-said-this");
     }
 
     #[test]
