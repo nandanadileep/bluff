@@ -7,6 +7,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--tria
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS]\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
+                     [--only BUG,REGR] [--max-issue-chars N]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -35,6 +36,10 @@ pub struct MineArgs {
     pub max_tasks: Option<usize>,
     /// The folder the task files go to.
     pub out: Option<PathBuf>,
+    /// Keep only these kinds of change, as a commit subject starts: `BUG: ...`.
+    pub only: Option<Vec<String>>,
+    /// Longest issue text, in characters, that can be an instruction.
+    pub max_issue_chars: usize,
 }
 
 #[derive(Debug, PartialEq)]
@@ -77,6 +82,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         bail!(USAGE);
     };
     let (mut scan, mut setup, mut pytest, mut max_tasks, mut out) = (None, None, None, None, None);
+    let (mut only, mut max_issue_chars) = (None, None);
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
         let value = rest
@@ -101,6 +107,30 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
                 let count = value.parse::<usize>().ok().filter(|count| *count > 0);
                 max_tasks = Some(count.context("--max-tasks must be a whole number, 1 or more")?);
             }
+            "--only" => {
+                ensure!(only.is_none(), "--only was given twice");
+                let kinds: Vec<String> = value
+                    .split(',')
+                    .map(|kind| kind.trim().to_uppercase())
+                    .collect();
+                ensure!(
+                    kinds
+                        .iter()
+                        .all(|kind| !kind.is_empty()
+                            && kind.chars().all(|c| c.is_ascii_alphabetic())),
+                    "--only takes kinds made of letters, like BUG,REGR"
+                );
+                only = Some(kinds);
+            }
+            "--max-issue-chars" => {
+                ensure!(
+                    max_issue_chars.is_none(),
+                    "--max-issue-chars was given twice"
+                );
+                let count = value.parse::<usize>().ok().filter(|count| *count > 0);
+                max_issue_chars =
+                    Some(count.context("--max-issue-chars must be a whole number, 1 or more")?);
+            }
             "--out" => {
                 ensure!(out.is_none(), "--out was given twice");
                 out = Some(PathBuf::from(value));
@@ -119,6 +149,8 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         pytest,
         max_tasks,
         out,
+        only,
+        max_issue_chars: max_issue_chars.unwrap_or(8000),
     })
 }
 
@@ -230,8 +262,16 @@ mod tests {
             pytest: None,
             max_tasks: None,
             out: None,
+            only: None,
+            max_issue_chars: 8000,
         };
         assert_eq!(mine, Command::Mine(expected));
+        let only = parse_line("mine r --only bug,REGR --max-issue-chars 500").unwrap();
+        let Command::Mine(only) = only else {
+            panic!("not mine")
+        };
+        assert_eq!(only.only, Some(vec!["BUG".to_string(), "REGR".to_string()]));
+        assert_eq!(only.max_issue_chars, 500);
         let verifying = parse_line("mine r --setup pip-install --pytest x --max-tasks 4").unwrap();
         let Command::Mine(verifying) = verifying else {
             panic!("not mine")
@@ -297,6 +337,11 @@ mod tests {
             "mine r --max-tasks 3",
             "mine r --pytest x",
             "mine r --out d",
+            "mine r --only",
+            "mine r --only BUG,,REGR",
+            "mine r --only B1G",
+            "mine r --only BUG --only REGR",
+            "mine r --max-issue-chars 0",
             "mine r --setup a --max-tasks 0",
             "mine r --setup a --setup b",
             "summary",

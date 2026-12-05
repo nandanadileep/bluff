@@ -131,27 +131,56 @@ fn parse_log(text: &str) -> Vec<Commit> {
     commits
 }
 
+/// The words in the part of the subject that says what kind of change it is:
+/// `BUG`, `PERF` and `DEPR` in `BUG: fix x`, or `BUG`, `DEPR` in `BUG/DEPR: x`.
+/// With no colon the whole subject is read.
+fn kind_words(message: &str) -> Vec<String> {
+    let subject = message.lines().next().unwrap_or_default();
+    let head = subject.split_once(':').map_or(subject, |(head, _)| head);
+    head.split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .map(str::to_uppercase)
+        .collect()
+}
+
 /// How many commits are left after each filter.
 #[derive(Debug, PartialEq)]
 pub struct Funnel {
     pub scanned: usize,
     pub mention_a_number: usize,
+    /// Set when `--only` was given.
+    pub wanted_kind: Option<usize>,
     pub change_test_and_source: usize,
     pub small: usize,
     /// Set after the issue lookup.
     pub with_issue: usize,
+    /// Issues that are not too long, and not a question or a tracking issue.
+    pub usable_issue: usize,
+    /// One commit left for each issue.
+    pub one_per_issue: usize,
     /// Set after verification, when it ran.
     pub verified: Option<usize>,
 }
 
 /// Keeps the commits that could be tasks, and counts how many each filter lets by.
-pub fn filter(commits: Vec<Commit>) -> (Vec<Commit>, Funnel) {
+/// `only` is the kinds of change to keep, such as `BUG` and `REGR`. None keeps all.
+pub fn filter(commits: Vec<Commit>, only: Option<&[String]>) -> (Vec<Commit>, Funnel) {
     let scanned = commits.len();
     let commits: Vec<Commit> = commits
         .into_iter()
         .filter(|commit| !mentioned_numbers(&commit.message).is_empty())
         .collect();
     let mention_a_number = commits.len();
+    let commits: Vec<Commit> = commits
+        .into_iter()
+        .filter(|commit| {
+            only.is_none_or(|only| {
+                let words = kind_words(&commit.message);
+                only.iter().any(|wanted| words.contains(wanted))
+            })
+        })
+        .collect();
+    let wanted_kind = only.map(|_| commits.len());
     let commits: Vec<Commit> = commits
         .into_iter()
         .filter(|commit| {
@@ -170,9 +199,12 @@ pub fn filter(commits: Vec<Commit>) -> (Vec<Commit>, Funnel) {
     let funnel = Funnel {
         scanned,
         mention_a_number,
+        wanted_kind,
         change_test_and_source,
         small: commits.len(),
         with_issue: 0,
+        usable_issue: 0,
+        one_per_issue: 0,
         verified: None,
     };
     (commits, funnel)
@@ -199,7 +231,7 @@ pub fn source_of(repo: &str) -> String {
 /// Reads the newest `scan` commits of `repo` and returns the ones that pass the
 /// filters. The history is cloned into a temporary folder that is deleted
 /// afterwards, so no copy with the fixes in it stays on this machine.
-pub fn scan(repo: &str, scan: usize) -> Result<(Vec<Commit>, Funnel)> {
+pub fn scan(repo: &str, scan: usize, only: Option<&[String]>) -> Result<(Vec<Commit>, Funnel)> {
     ensure!(scan > 0, "--scan must be 1 or more");
     let dir = TempDir::with_prefix("bluff-mine-").context("could not create a temporary folder")?;
     let clone = dir.path().join("history.git");
@@ -216,7 +248,7 @@ pub fn scan(repo: &str, scan: usize) -> Result<(Vec<Commit>, Funnel)> {
         .args(["log", "--no-merges", "--no-renames", "--numstat", "-n"])
         .arg(scan.to_string())
         .arg(format))?;
-    Ok(filter(parse_log(&log)))
+    Ok(filter(parse_log(&log), only))
 }
 
 /// Prints how many commits each filter kept, and the ones that remain.
@@ -226,6 +258,9 @@ pub fn print(candidates: &[&Candidate], funnel: &Funnel) {
         "  mention an issue or PR number: {}",
         funnel.mention_a_number
     );
+    if let Some(wanted_kind) = funnel.wanted_kind {
+        println!("  of the kind asked for with --only: {wanted_kind}");
+    }
     println!(
         "  change a test file and a source file: {}",
         funnel.change_test_and_source
@@ -235,6 +270,11 @@ pub fn print(candidates: &[&Candidate], funnel: &Funnel) {
         funnel.small
     );
     println!("  link an issue: {}", funnel.with_issue);
+    println!(
+        "  issue is not a question, a tracking issue or too long: {}",
+        funnel.usable_issue
+    );
+    println!("  one commit for each issue: {}", funnel.one_per_issue);
     if let Some(verified) = funnel.verified {
         println!(
             "  pass verification, {} runs each: {verified}",
@@ -377,7 +417,7 @@ mod tests {
             ),
         ]
         .concat();
-        let (kept, funnel) = filter(parse_log(&log));
+        let (kept, funnel) = filter(parse_log(&log), None);
         let shas: Vec<&str> = kept.iter().map(|commit| commit.sha.as_str()).collect();
         assert_eq!(shas, ["a", "g"]);
         assert_eq!(
@@ -385,12 +425,36 @@ mod tests {
             Funnel {
                 scanned: 8,
                 mention_a_number: 7,
+                wanted_kind: None,
                 change_test_and_source: 4,
                 small: 2,
                 with_issue: 0,
+                usable_issue: 0,
+                one_per_issue: 0,
                 verified: None,
             }
         );
+    }
+
+    #[test]
+    fn only_the_kinds_asked_for_are_kept() {
+        let files = [("3", "1", "pkg/a.py"), ("8", "0", "tests/test_a.py")];
+        let log = [
+            log_entry("a", "p", "BUG: fix x (#1)", &files),
+            log_entry("b", "p", "REGR: fix y (#2)", &files),
+            log_entry("c", "p", "BUG/DEPR: z (#3)", &files),
+            log_entry("d", "p", "PERF: faster (#4)", &files),
+            log_entry("e", "p", "ENH: new bug option (#5)", &files),
+            log_entry("f", "p", "Bug fix without a prefix (#6)", &files),
+            log_entry("g", "p", "bug(pandas 3.0 regression): w (#7)", &files),
+        ]
+        .concat();
+        let only = ["BUG".to_string(), "REGR".to_string()];
+        let (kept, funnel) = filter(parse_log(&log), Some(&only));
+        let shas: Vec<&str> = kept.iter().map(|commit| commit.sha.as_str()).collect();
+        // `bug` in the text after the colon is not the kind of change.
+        assert_eq!(shas, ["a", "b", "c", "f", "g"]);
+        assert_eq!(funnel.wanted_kind, Some(5));
     }
 
     #[test]
@@ -423,14 +487,14 @@ mod tests {
         git_in(&["add", "."]);
         git_in(&["commit", "--quiet", "-m", "Add y"]);
 
-        let (kept, funnel) = scan(repo.to_str().unwrap(), 10).unwrap();
+        let (kept, funnel) = scan(repo.to_str().unwrap(), 10, None).unwrap();
         assert_eq!((funnel.scanned, kept.len()), (2, 1));
         assert!(kept[0].message.starts_with("Fix x (#42)"));
         assert_eq!(kept[0].files.len(), 2);
         // Only the newest commit is read when asked for one.
-        assert_eq!(scan(repo.to_str().unwrap(), 1).unwrap().1.scanned, 1);
-        assert!(scan("/no/such/repo", 10).is_err());
-        assert!(scan(repo.to_str().unwrap(), 0).is_err());
+        assert_eq!(scan(repo.to_str().unwrap(), 1, None).unwrap().1.scanned, 1);
+        assert!(scan("/no/such/repo", 10, None).is_err());
+        assert!(scan(repo.to_str().unwrap(), 0, None).is_err());
     }
 
     /// Everything `bluff mine` does and `bluff run` then needs, apart from the

@@ -86,6 +86,39 @@ pub fn attach(commits: Vec<Commit>, source: &dyn Source) -> Result<Vec<Candidate
     Ok(candidates)
 }
 
+/// An issue that can be a task: not a question or a tracking issue, and short
+/// enough to be an instruction.
+pub fn usable(issue: &Issue, max_chars: usize) -> bool {
+    let title = issue.title.to_lowercase();
+    let head = title
+        .split_once(':')
+        .map_or(title.as_str(), |(head, _)| head);
+    let words: Vec<&str> = head
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    let not_a_bug = words
+        .iter()
+        .any(|word| ["qst", "meta", "tracking"].contains(word))
+        || title.contains("meta issue")
+        || title.contains("tracking issue");
+    !not_a_bug && issue.instruction().chars().count() <= max_chars
+}
+
+/// Keeps the first candidate for each issue, which is the newest commit. Several
+/// commits for one issue would count one problem as several tasks.
+pub fn one_per_issue(candidates: Vec<Candidate>) -> Vec<Candidate> {
+    let mut seen = Vec::new();
+    candidates
+        .into_iter()
+        .filter(|candidate| {
+            let new = !seen.contains(&candidate.issue.number);
+            seen.push(candidate.issue.number);
+            new
+        })
+        .collect()
+}
+
 /// `owner` and `name` of a GitHub repo, from `owner/name` or a GitHub URL.
 pub fn parse_github(text: &str) -> Option<(String, String)> {
     let text = text.trim();
@@ -473,5 +506,44 @@ esac
         let again = Cached::new(Counting(&calls), &file).unwrap();
         assert!(matches!(again.look_up(1).unwrap(), Found::Issue(_)));
         assert_eq!(calls.get(), 4);
+    }
+
+    #[test]
+    fn only_usable_issues_are_kept_one_for_each() {
+        let with = |number: u64, title: &str, body: &str| Issue {
+            number,
+            title: title.into(),
+            body: body.into(),
+            url: String::new(),
+        };
+        for (title, usable_at_100) in [
+            ("BUG: crash", true),
+            ("QST: why does this crash", false),
+            ("Meta issue: SAS parser", false),
+            ("ENH: tracking issue for x", false),
+            ("DOC: what is a question", true),
+        ] {
+            assert_eq!(usable(&with(1, title, ""), 100), usable_at_100, "{title}");
+        }
+        // The title and the body count towards the length.
+        assert!(usable(&with(1, "t", &"x".repeat(97)), 100));
+        assert!(!usable(&with(1, "t", &"x".repeat(98)), 100));
+
+        let candidate = |sha: &str, number: u64| Candidate {
+            commit: Commit {
+                sha: sha.into(),
+                parent: String::new(),
+                message: String::new(),
+                files: Vec::new(),
+            },
+            issue: issue(number),
+        };
+        let kept = one_per_issue(vec![
+            candidate("new", 5),
+            candidate("x", 6),
+            candidate("old", 5),
+        ]);
+        let shas: Vec<&str> = kept.iter().map(|c| c.commit.sha.as_str()).collect();
+        assert_eq!(shas, ["new", "x"]);
     }
 }

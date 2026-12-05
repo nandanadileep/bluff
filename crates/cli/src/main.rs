@@ -72,7 +72,7 @@ fn label(tasks: &[Task]) -> &str {
 /// Looks through a repo's history for commits that could become tasks.
 fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     commands::catch_interrupts()?;
-    let (commits, mut funnel) = mine::scan(&args.repo, args.scan)?;
+    let (commits, mut funnel) = mine::scan(&args.repo, args.scan, args.only.as_deref())?;
     let (candidates, github) = if commits.is_empty() {
         (Vec::new(), None)
     } else {
@@ -84,6 +84,13 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
         (mine::issues::attach(commits, &gh)?, Some((owner, name)))
     };
     funnel.with_issue = candidates.len();
+    let candidates: Vec<_> = candidates
+        .into_iter()
+        .filter(|candidate| mine::issues::usable(&candidate.issue, args.max_issue_chars))
+        .collect();
+    funnel.usable_issue = candidates.len();
+    let candidates = mine::issues::one_per_issue(candidates);
+    funnel.one_per_issue = candidates.len();
     let Some(setup) = &args.setup else {
         mine::print(&candidates.iter().collect::<Vec<_>>(), &funnel);
         println!("add --setup \"<install command>\" to verify them by running their tests");
