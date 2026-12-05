@@ -83,6 +83,27 @@ fn repeat(command: &str, dir: &Path, limit: Duration) -> Result<Steady> {
     })
 }
 
+/// The folders the files are in, without a folder that is inside another one.
+fn folders(files: &[String]) -> Vec<String> {
+    let mut found: Vec<String> = files
+        .iter()
+        .map(|file| {
+            file.rsplit_once('/')
+                .map_or(".", |(folder, _)| folder)
+                .to_string()
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    let all = found.clone();
+    found.retain(|folder| {
+        !all.iter().any(|outer| {
+            outer != folder && (outer == "." || folder.starts_with(&format!("{outer}/")))
+        })
+    });
+    found
+}
+
 /// `text` as one shell word.
 fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -139,9 +160,16 @@ pub fn verify(
         "{runner} {}",
         list(collected.iter().map(|path| quote(path)).collect())
     );
-    // The rest of the suite. The changed test files are left out, since they fail before the fix.
+    // The other tests in the folders of the changed files. The whole suite of a big
+    // repo takes hours, and the changed files fail before the fix, so they are left out.
     let pass_to_pass = format!(
-        "{runner} {}",
+        "{runner} {} {}",
+        list(
+            folders(&test_files)
+                .iter()
+                .map(|folder| quote(folder))
+                .collect()
+        ),
         list(
             test_files
                 .iter()
@@ -240,6 +268,7 @@ for arg in "$@"; do
   case "$arg" in
     --ignore=*) ;;
     *)
+      [ -d "$arg" ] && continue
       want=$(sed 's/^expects //' "$arg") || exit 1
       grep -q "$want" pkg/a.py || exit 1 ;;
   esac
@@ -345,10 +374,29 @@ done
                 .fail_to_pass
                 .ends_with(" 'tests/test_a.py' 'tests/it'\\''s here/test_b.py'")
         );
+        // One folder, since the other is inside it.
         assert!(checked.pass_to_pass.ends_with(
-            " --ignore='tests/test_a.py' --ignore='tests/it'\\''s here/test_b.py' --ignore='tests/conftest.py'"
+            " 'tests' --ignore='tests/test_a.py' --ignore='tests/it'\\''s here/test_b.py' --ignore='tests/conftest.py'"
         ));
         assert_eq!(checked.test_files.len(), 3);
+    }
+
+    #[test]
+    fn the_rest_of_the_suite_is_the_folders_of_the_changed_tests() {
+        let files = |paths: &[&str]| paths.iter().map(|p| p.to_string()).collect::<Vec<_>>();
+        let folders = |paths: &[&str]| folders(&files(paths));
+        assert_eq!(
+            folders(&[
+                "a/tests/x/test_1.py",
+                "a/tests/test_2.py",
+                "b/test_3.py",
+                "b/test_4.py"
+            ]),
+            ["a/tests", "b"]
+        );
+        // A file at the top has the whole repo as its folder, and a name like `a` is not `ab`.
+        assert_eq!(folders(&["conftest.py", "a/test_1.py"]), ["."]);
+        assert_eq!(folders(&["a/test_1.py", "ab/test_2.py"]), ["a", "ab"]);
     }
 
     #[test]

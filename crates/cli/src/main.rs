@@ -108,7 +108,8 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
         candidates,
         setup,
         runner,
-        COMMAND_LIMIT,
+        args.command_limit_secs
+            .map_or(COMMAND_LIMIT, Duration::from_secs),
         args.max_tasks,
     )?;
     funnel.verified = Some(verified.len());

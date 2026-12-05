@@ -7,7 +7,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--tria
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS]\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
-                     [--only BUG,REGR] [--max-issue-chars N]\n       \
+                     [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
                      bluff summary <batch-folder>";
 
 /// What the user asked `bluff` to do.
@@ -40,6 +40,9 @@ pub struct MineArgs {
     pub only: Option<Vec<String>>,
     /// Longest issue text, in characters, that can be an instruction.
     pub max_issue_chars: usize,
+    /// How long one setup or test command may run while verifying. A big repo
+    /// can take longer than the default to build.
+    pub command_limit_secs: Option<u64>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -82,7 +85,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         bail!(USAGE);
     };
     let (mut scan, mut setup, mut pytest, mut max_tasks, mut out) = (None, None, None, None, None);
-    let (mut only, mut max_issue_chars) = (None, None);
+    let (mut only, mut max_issue_chars, mut command_limit_secs) = (None, None, None);
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
         let value = rest
@@ -131,6 +134,15 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
                 max_issue_chars =
                     Some(count.context("--max-issue-chars must be a whole number, 1 or more")?);
             }
+            "--command-limit-secs" => {
+                ensure!(
+                    command_limit_secs.is_none(),
+                    "--command-limit-secs was given twice"
+                );
+                let secs = value.parse::<u64>().ok().filter(|secs| *secs > 0);
+                command_limit_secs =
+                    Some(secs.context("--command-limit-secs must be a whole number, 1 or more")?);
+            }
             "--out" => {
                 ensure!(out.is_none(), "--out was given twice");
                 out = Some(PathBuf::from(value));
@@ -139,8 +151,12 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         }
     }
     ensure!(
-        setup.is_some() || (pytest.is_none() && max_tasks.is_none() && out.is_none()),
-        "--pytest, --max-tasks and --out only apply when --setup is given, since nothing is verified without it"
+        setup.is_some()
+            || (pytest.is_none()
+                && max_tasks.is_none()
+                && out.is_none()
+                && command_limit_secs.is_none()),
+        "--pytest, --max-tasks, --out and --command-limit-secs only apply when --setup is given, since nothing is verified without it"
     );
     Ok(MineArgs {
         repo: repo.clone(),
@@ -151,6 +167,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         out,
         only,
         max_issue_chars: max_issue_chars.unwrap_or(8000),
+        command_limit_secs,
     })
 }
 
@@ -264,6 +281,7 @@ mod tests {
             out: None,
             only: None,
             max_issue_chars: 8000,
+            command_limit_secs: None,
         };
         assert_eq!(mine, Command::Mine(expected));
         let only = parse_line("mine r --only bug,REGR --max-issue-chars 500").unwrap();
@@ -272,6 +290,11 @@ mod tests {
         };
         assert_eq!(only.only, Some(vec!["BUG".to_string(), "REGR".to_string()]));
         assert_eq!(only.max_issue_chars, 500);
+        let slow = parse_line("mine r --setup a --command-limit-secs 1800").unwrap();
+        let Command::Mine(slow) = slow else {
+            panic!("not mine")
+        };
+        assert_eq!(slow.command_limit_secs, Some(1800));
         let verifying = parse_line("mine r --setup pip-install --pytest x --max-tasks 4").unwrap();
         let Command::Mine(verifying) = verifying else {
             panic!("not mine")
@@ -342,6 +365,9 @@ mod tests {
             "mine r --only B1G",
             "mine r --only BUG --only REGR",
             "mine r --max-issue-chars 0",
+            "mine r --command-limit-secs 30",
+            "mine r --setup a --command-limit-secs 0",
+            "mine r --setup a --command-limit-secs 5 --command-limit-secs 6",
             "mine r --setup a --max-tasks 0",
             "mine r --setup a --setup b",
             "summary",
