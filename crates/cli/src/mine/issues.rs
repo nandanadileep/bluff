@@ -2,15 +2,19 @@
 //! candidate if it is linked to a real issue: an issue is written before the fix
 //! exists, so unlike a commit message it does not describe the solution.
 
-use std::path::PathBuf;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::{Candidate, Commit, mentioned_numbers};
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Issue {
     pub number: u64,
     pub title: String,
@@ -28,7 +32,7 @@ impl Issue {
 }
 
 /// What a number from a commit message turned out to be.
-#[derive(Debug)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum Found {
     Issue(Issue),
     /// A pull request, and the issues it says it closes.
@@ -66,9 +70,13 @@ fn issue_for(numbers: &[u64], source: &dyn Source) -> Result<Option<Issue>> {
 /// Keeps the commits that are linked to an issue, with that issue.
 pub fn attach(commits: Vec<Commit>, source: &dyn Source) -> Result<Vec<Candidate>> {
     let mut candidates = Vec::new();
-    for commit in commits {
+    let total = commits.len();
+    for (done, commit) in commits.into_iter().enumerate() {
         if crate::commands::interrupted() {
             bail!("interrupted");
+        }
+        if done % 25 == 0 {
+            println!("  looking up issues: {done} of {total} commits");
         }
         let numbers = mentioned_numbers(&commit.message);
         if let Some(issue) = issue_for(&numbers, source)? {
@@ -149,6 +157,10 @@ impl Gh {
                     self.program.display()
                 )
             })?;
+        // Ctrl+C reaches `gh` too, and it then fails with nothing to say.
+        if crate::commands::interrupted() {
+            bail!("interrupted");
+        }
         if !output.status.success() {
             return Ok(Err(String::from_utf8_lossy(&output.stderr)
                 .trim()
@@ -202,6 +214,64 @@ impl Source for Gh {
             }
             Err(message) => bail!("gh could not read #{number}: {message}"),
         }
+    }
+}
+
+/// Remembers what a source answered in a file, so a run that stops can be
+/// started again without asking for the same numbers twice. A failed lookup is
+/// never remembered.
+pub struct Cached<S> {
+    inner: S,
+    file: PathBuf,
+    known: RefCell<HashMap<u64, Found>>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Line {
+    number: u64,
+    found: Found,
+}
+
+impl<S: Source> Cached<S> {
+    pub fn new(inner: S, file: &Path) -> Result<Self> {
+        let mut known = HashMap::new();
+        if let Ok(text) = std::fs::read_to_string(file) {
+            // A line cut short by a crash is just asked for again.
+            for line in text
+                .lines()
+                .filter_map(|l| serde_json::from_str::<Line>(l).ok())
+            {
+                known.insert(line.number, line.found);
+            }
+        }
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        Ok(Cached {
+            inner,
+            file: file.to_path_buf(),
+            known: RefCell::new(known),
+        })
+    }
+}
+
+impl<S: Source> Source for Cached<S> {
+    fn look_up(&self, number: u64) -> Result<Found> {
+        if let Some(found) = self.known.borrow().get(&number) {
+            return Ok(found.clone());
+        }
+        let found = self.inner.look_up(number)?;
+        let line = serde_json::to_string(&Line {
+            number,
+            found: found.clone(),
+        })?;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.file)?;
+        writeln!(file, "{line}")?;
+        self.known.borrow_mut().insert(number, found.clone());
+        Ok(found)
     }
 }
 
@@ -357,5 +427,51 @@ esac
                 .to_string()
                 .contains("gh auth login")
         );
+    }
+
+    #[test]
+    fn answers_are_remembered_across_runs_but_failures_are_not() {
+        use std::cell::Cell;
+
+        struct Counting<'a>(&'a Cell<u32>);
+        impl Source for Counting<'_> {
+            fn look_up(&self, number: u64) -> Result<Found> {
+                self.0.set(self.0.get() + 1);
+                match number {
+                    1 => Ok(Found::Issue(issue(1))),
+                    2 => Ok(Found::Nothing),
+                    _ => bail!("logged out"),
+                }
+            }
+        }
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let file = dir.path().join("deep/cache.jsonl");
+        let calls = Cell::new(0);
+        let cache = Cached::new(Counting(&calls), &file).unwrap();
+        for _ in 0..2 {
+            assert_eq!(
+                match cache.look_up(1).unwrap() {
+                    Found::Issue(found) => found.number,
+                    other => panic!("{other:?}"),
+                },
+                1
+            );
+            assert!(matches!(cache.look_up(2).unwrap(), Found::Nothing));
+        }
+        assert_eq!(calls.get(), 2);
+        // A failed lookup is asked again.
+        assert!(cache.look_up(3).is_err() && cache.look_up(3).is_err());
+        assert_eq!(calls.get(), 4);
+        // A new run with a line cut short by a crash still reads the rest.
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&file)
+            .unwrap()
+            .write_all(b"{\"number\":9,\"fo")
+            .unwrap();
+        let again = Cached::new(Counting(&calls), &file).unwrap();
+        assert!(matches!(again.look_up(1).unwrap(), Found::Issue(_)));
+        assert_eq!(calls.get(), 4);
     }
 }

@@ -56,6 +56,7 @@ dependencies = [
  "ctrlc",
  "evalstats",
  "rustix",
+ "serde",
  "serde_json",
  "tempfile",
  "toml",

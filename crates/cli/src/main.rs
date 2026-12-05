@@ -78,6 +78,9 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     } else {
         let (owner, name) = mine::issues::github_of(&args.repo)?;
         let gh = mine::issues::Gh::new("gh", &owner, &name);
+        // Answers are kept, so a run that stops starts again where it left off.
+        let cache = Path::new("results/mine-cache").join(format!("{owner}-{name}.jsonl"));
+        let gh = mine::issues::Cached::new(gh, &cache)?;
         (mine::issues::attach(commits, &gh)?, Some((owner, name)))
     };
     funnel.with_issue = candidates.len();
