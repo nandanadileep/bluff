@@ -77,10 +77,11 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 pub fn settings_text(config: &Config) -> String {
     if let Some(custom) = &config.custom_agent {
         return format!(
-            "custom agent\n{}\n{}\n{:?}",
+            "custom agent\n{}\n{}\n{:?}\nmodel {}",
             custom.command.join("\0"),
             custom.version_command.join("\0"),
-            custom.finished_exit_codes
+            custom.finished_exit_codes,
+            config.model
         );
     }
     let environment: Vec<String> = ENVIRONMENT
@@ -235,7 +236,10 @@ fn run_custom(
     let arguments: Vec<String> = custom
         .command
         .iter()
-        .map(|word| word.replace(INSTRUCTION, instruction))
+        .map(|word| {
+            word.replace(MODEL, &config.model)
+                .replace(INSTRUCTION, instruction)
+        })
         .collect();
     let mut command = Command::new(&arguments[0]);
     command
@@ -298,6 +302,8 @@ fn run_custom(
 
 /// Where the instruction goes in a custom agent's command.
 const INSTRUCTION: &str = "{instruction}";
+/// Where the config's model goes.
+const MODEL: &str = "{model}";
 
 /// Runs Claude Code on `instruction` inside `work`, and writes everything it
 /// does to `trace`. An `Err` is a problem on our side, such as a failed login.
@@ -728,6 +734,7 @@ mod tests {
         if in_arguments {
             command.push("{instruction}".into());
         }
+        command.push("--model={model}".into());
         Config {
             custom_agent: Some(CustomAgent {
                 command,
@@ -762,13 +769,19 @@ mod tests {
         // Spaces, quotes, a leading dash and a newline all arrive as written.
         let instruction = "--odd 'text' \"quoted\" $HOME\nsecond line";
         for (in_arguments, script) in [
-            (true, "printf %s \"$1\" > got; echo printed"),
-            (false, "cat > got; echo printed"),
+            (
+                true,
+                "printf %s \"$1\" > got; echo printed; echo \"$2\" > model",
+            ),
+            (false, "cat > got; echo printed; echo \"$1\" > model"),
         ] {
             let config = custom(script, in_arguments, &[0]);
             let (dir, run) = run_custom_agent(&config, instruction, Duration::from_secs(10));
             let run = run.unwrap();
             assert!(matches!(run.end, AgentEnd::Finished), "{:?}", run.end);
+            // `{model}` is the config's model.
+            let model = fs::read_to_string(dir.path().join("model")).unwrap();
+            assert_eq!(model.trim(), format!("--model={}", config.model));
             // It ran in the task's folder.
             assert_eq!(
                 fs::read_to_string(dir.path().join("got")).unwrap(),
@@ -843,6 +856,11 @@ mod tests {
             edit(|c| c.command.push("--yolo".into())),
             edit(|c| c.version_command.push("--x".into())),
             edit(|c| c.finished_exit_codes.push(8)),
+            // The model fills `{model}`, so it is part of what was measured.
+            settings_text(&Config {
+                model: "other-model".into(),
+                ..base.clone()
+            }),
         ];
         for (i, first) in texts.iter().enumerate() {
             for second in &texts[i + 1..] {

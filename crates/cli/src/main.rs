@@ -30,10 +30,14 @@ fn main() -> Result<ExitCode> {
         args::Command::Summary(folder) => return show_summary(&folder),
         args::Command::Mine(args) => return mine_repo(&args),
         args::Command::Run(args) => {
-            let config = match &args.config {
+            let mut config = match &args.config {
                 Some(path) => load_config(path)?,
                 None => Config::default(),
             };
+            if let Some(model) = &args.model {
+                config.model = model.clone();
+                config.check().context("invalid --model")?;
+            }
             let limit = args
                 .command_limit_secs
                 .map_or(COMMAND_LIMIT, Duration::from_secs);
@@ -255,8 +259,10 @@ fn run_batches(
     }
     if let Some(max_usd) = max_usd {
         println!(
-            "{id}: spent about ${:.4} of ${max_usd} (Claude Code's estimates)",
-            report.spent_usd
+            "{id}: spent about ${:.4} of ${max_usd} (estimates, and a run of unknown cost \
+             counts as ${:.2})",
+            report.spent_usd,
+            agent::MAX_RUN_USD
         );
     }
     if report.interrupted {

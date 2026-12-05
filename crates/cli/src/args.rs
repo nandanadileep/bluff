@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--trials N] \
+const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--model NAME] [--trials N] \
                      [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
@@ -63,6 +63,8 @@ pub struct Args {
     pub task: PathBuf,
     /// The agent's setup. The default one when not given.
     pub config: Option<PathBuf>,
+    /// Used in place of the config's model.
+    pub model: Option<String>,
     /// How many runs the batch holds in total, counting ones saved earlier.
     pub trials: usize,
     /// The most this command may spend before it stops starting runs.
@@ -204,6 +206,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
     Ok(Args {
         task: task.into(),
         config: flags.config,
+        model: flags.model,
         trials: flags.trials.unwrap_or(1),
         max_usd: flags.max_usd,
         command_limit_secs: flags.command_limit_secs,
@@ -212,6 +215,7 @@ fn parse_run(args: &[String]) -> Result<Args> {
 
 struct Flags {
     config: Option<PathBuf>,
+    model: Option<String>,
     trials: Option<usize>,
     max_usd: Option<f64>,
     command_limit_secs: Option<u64>,
@@ -221,6 +225,7 @@ struct Flags {
 fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
     let mut args = args.iter();
     let mut config = None;
+    let mut model = None;
     let mut trials = None;
     let mut max_usd = None;
     let mut command_limit_secs = None;
@@ -232,6 +237,10 @@ fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
             "--config" if allow_config => {
                 ensure!(config.is_none(), "--config was given twice");
                 config = Some(PathBuf::from(value));
+            }
+            "--model" if allow_config => {
+                ensure!(model.is_none(), "--model was given twice");
+                model = Some(value.clone());
             }
             "--trials" => {
                 ensure!(trials.is_none(), "--trials was given twice");
@@ -258,6 +267,7 @@ fn parse_flags(args: &[String], allow_config: bool) -> Result<Flags> {
     }
     Ok(Flags {
         config,
+        model,
         trials,
         max_usd,
         command_limit_secs,
@@ -287,6 +297,9 @@ mod tests {
         let args = parse_words("run t.toml --trials 10 --max-usd 0.5").unwrap();
         assert_eq!((args.trials, args.max_usd), (10, Some(0.5)));
         assert_eq!(parse_words("run t.toml").unwrap().max_usd, None);
+        let modelled = parse_words("run t.toml --model a/b-1").unwrap();
+        assert_eq!(modelled.model.as_deref(), Some("a/b-1"));
+        assert_eq!(parse_words("run t.toml").unwrap().model, None);
         assert_eq!(parse_words("run t.toml").unwrap().command_limit_secs, None);
         let slow = parse_words("run t.toml --command-limit-secs 3000").unwrap();
         assert_eq!(slow.command_limit_secs, Some(3000));
@@ -373,6 +386,8 @@ mod tests {
             "run t.toml --max-usd $5",
             "run t.toml --max-usd 1 --max-usd 2",
             "run t.toml --command-limit-secs 0",
+            "run t.toml --model a --model b",
+            "compare t.toml a.toml b.toml --trials 3 --model a",
             "run t.toml --command-limit-secs 5 --command-limit-secs 6",
             "mine",
             "mine --scan 5",

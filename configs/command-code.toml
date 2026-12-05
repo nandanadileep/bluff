@@ -1,20 +1,26 @@
 # Command Code through the generic adapter. It runs WITHOUT a sandbox, with your
 # environment and network, and `--yolo` lets it do anything in the task folder.
 # Results from it must not be compared with Claude Code's as if the setups were equal.
+#
+# Choose the model on the command line, without editing this file:
+#   bluff run <task> --config configs/command-code.toml --model moonshotai/kimi-k3.1-pro
+# `command-code --list-models` shows the names.
 id = "command-code"
-# Only a label for the results. Add `-m <model>` to the command to choose one.
-model = "command-code"
+model = "deepseek/deepseek-v4.1-flash"
 
 [custom_agent]
 command = [
     "command-code",
     "--print", "{instruction}",
+    "-m", "{model}",
+    "--output-format", "json",
+    "--verbose",
     "--yolo",
     "--trust",
     "--no-session",
     "--skip-onboarding",
     "--no-auto-update",
-    "--max-turns", "50",
+    "--max-turns", "100",
 ]
 version_command = ["command-code", "--version", "--no-auto-update"]
 # 8 is Command Code's exit code for reaching --max-turns. Its work can still be tested.

@@ -31,8 +31,8 @@ pub struct Config {
     /// the task, so the task stays the same.
     #[serde(default)]
     pub append_system_prompt: Option<String>,
-    /// Runs another agent in place of Claude Code. With it, `model` is only a
-    /// label for the results, and the agent runs without a sandbox.
+    /// Runs another agent in place of Claude Code, without a sandbox. Its command
+    /// receives `model` where it says `{model}`.
     #[serde(default)]
     pub custom_agent: Option<CustomAgent>,
 }
@@ -42,7 +42,8 @@ pub struct Config {
 #[serde(deny_unknown_fields)]
 pub struct CustomAgent {
     /// The program and its arguments. `{instruction}` in any of them is replaced
-    /// by the task's instruction. Without it, the instruction goes in on stdin.
+    /// by the task's instruction, and `{model}` by the config's `model`. Without
+    /// `{instruction}`, the instruction goes in on stdin.
     pub command: Vec<String>,
     /// Prints the agent's version, on its last line. Results made by different
     /// versions are never pooled, so the version must be known.
