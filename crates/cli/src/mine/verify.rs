@@ -288,6 +288,7 @@ pub fn verify(
 }
 
 /// Checks the candidates one after another, until `max_tasks` of them pass.
+/// Also returns how many were checked, since the rest were never tried.
 pub fn verify_all(
     source: &str,
     candidates: Vec<Candidate>,
@@ -295,12 +296,14 @@ pub fn verify_all(
     runner: &str,
     limit: Duration,
     max_tasks: Option<usize>,
-) -> Result<Vec<Verified>> {
+) -> Result<(Vec<Verified>, usize)> {
     let mut verified = Vec::new();
+    let mut tried = 0;
     for candidate in candidates {
         if Some(verified.len()) == max_tasks {
             break;
         }
+        tried += 1;
         let short = candidate.commit.sha[..8].to_string();
         match verify(source, &candidate, setup, runner, limit)? {
             Ok(checked) => {
@@ -312,7 +315,7 @@ pub fn verify_all(
             }
         }
     }
-    Ok(verified)
+    Ok((verified, tried))
 }
 
 #[cfg(test)]

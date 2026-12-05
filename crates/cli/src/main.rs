@@ -121,7 +121,7 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     );
     let runner = args.pytest.as_deref().unwrap_or(mine::verify::PYTEST);
     let source = mine::source_of(&args.repo);
-    let verified = mine::verify::verify_all(
+    let (verified, tried) = mine::verify::verify_all(
         &source,
         candidates,
         setup,
@@ -130,7 +130,10 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
             .map_or(COMMAND_LIMIT, Duration::from_secs),
         args.max_tasks,
     )?;
-    funnel.verified = Some(verified.len());
+    funnel.verified = Some(mine::Verification {
+        passed: verified.len(),
+        tried,
+    });
     let kept: Vec<&mine::Candidate> = verified.iter().map(|task| &task.candidate).collect();
     mine::print(&kept, &funnel);
     let Some((owner, name)) = github.filter(|_| !verified.is_empty()) else {

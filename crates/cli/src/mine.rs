@@ -159,7 +159,15 @@ pub struct Funnel {
     /// One commit left for each issue.
     pub one_per_issue: usize,
     /// Set after verification, when it ran.
-    pub verified: Option<usize>,
+    pub verified: Option<Verification>,
+}
+
+/// How verification went. It can stop early, so `tried` can be less than the
+/// candidates, and `passed` out of `tried` is the only pass rate it shows.
+#[derive(Debug, PartialEq)]
+pub struct Verification {
+    pub passed: usize,
+    pub tried: usize,
 }
 
 /// Keeps the commits that could be tasks, and counts how many each filter lets by.
@@ -275,11 +283,15 @@ pub fn print(candidates: &[&Candidate], funnel: &Funnel) {
         funnel.usable_issue
     );
     println!("  one commit for each issue: {}", funnel.one_per_issue);
-    if let Some(verified) = funnel.verified {
+    if let Some(Verification { passed, tried }) = funnel.verified {
         println!(
-            "  pass verification, {} runs each: {verified}",
+            "  pass verification, {} runs each: {passed} of {tried} tried",
             verify::RUNS
         );
+        let untried = funnel.one_per_issue - tried;
+        if untried > 0 {
+            println!("  stopped at --max-tasks, so {untried} candidates were never tried");
+        }
     }
     for Candidate { commit, issue } in candidates.iter().copied() {
         let subject = commit.message.lines().next().unwrap_or_default();
