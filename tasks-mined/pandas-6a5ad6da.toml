@@ -1,0 +1,89 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/6a5ad6da25e7e16bc928db2102b9c5a2bae21275
+# The issue: https://github.com/pandas-dev/pandas/issues/71835
+id = "pandas-6a5ad6da"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "94e70eb548ff63d45066566a80cd3f2378cdb529"
+instruction = """
+BUG: Can't set a pint quantity scalar as index
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [x] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+import pint_pandas
+
+df = pd.DataFrame({"A": [0, 1]}, index=pd.Index(pd.array([1.0, 2.0], dtype="pint[m]")))
+key = df.index[0] * 3   # <Quantity(3.0, 'meter')>, not in the index
+
+df.loc[key]       # TypeError: 'numpy.float64' object is not iterable   (expected KeyError)
+df.loc[key] = 2   # TypeError: 'numpy.float64' object is not iterable   (expected row to be appended)
+```
+
+### Issue Description
+
+Found this when unskipping some of pint-pandas' tests. In test_loc_setitem_with_expansion_preserves_ea_index_dtype, pandas tries to iterate over the Quantity as if it were a list
+
+https://github.com/pandas-dev/pandas/blob/11f0a53821c39417fe1812d81e981216babcd039/pandas/core/indexes/base.py#L3844-L3850
+
+change `isinstance(casted_key, abc.Iterable)` to `is_list_like(casted_key)`
+
+### Expected Behavior
+
+see example above
+
+### Installed Versions
+
+<details>
+```
+INSTALLED VERSIONS
+------------------
+commit                : e04b26f375035e5106cb913e47b6db612f4ebb11
+python                : 3.13.5
+python-bits           : 64
+OS                    : Windows
+OS-release            : 10
+Version               : 10.0.19045
+machine               : AMD64
+processor             : Intel64 Family 6 Model 151 Stepping 2, GenuineIntel
+byteorder             : little
+LOCALE                : English_United Kingdom.1252
+
+pandas                : 3.0.1
+numpy                 : 2.4.2
+dateutil              : 2.9.0.post0
+IPython               : 8.12.0
+jinja2                : 3.1.6
+matplotlib            : 3.10.8
+numexpr               : 2.14.2
+pyarrow               : 23.0.1
+pytest                : 9.0.2
+```
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing/test_loc.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing' --ignore='pandas/tests/indexing/test_loc.py'"
+protected_paths = [
+    "pandas/tests/indexing/test_loc.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "6a5ad6da25e7e16bc928db2102b9c5a2bae21275"
+timeout_secs = 900

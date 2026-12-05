@@ -1,0 +1,69 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/b3fac8bb94174d6a9832f878bba1a9bd31836eb6
+# The issue: https://github.com/pandas-dev/pandas/issues/18409
+id = "pandas-b3fac8bb"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "aee972db8679340809979edfc987e6f797c8e7b4"
+instruction = """
+int64 Series: += with boolean mask yielding wrong resultss
+
+It looks like `__iadd__` for a view of int64 series obtained by applying a boolean mask (*without* `.loc`) works fine if mask is only composed of `True` (i.e. if `mask.all() is True`); otherwise, it seems to convert the values to float midway, and then back to int64 -- which loses precision and yields wrong results, as seen in the example below. Any ideas on the underlying reason for this? If it's not meant to be used without `.loc` indexer, should it fire a warning?
+
+Thanks.
+
+(I realize this may be a more generic problem, but this is the one I can report in detail)
+
+```python
+>>> import pandas as pd
+>>> pd.__version__
+'0.20.3'
+
+>>> x = 123456789012345678
+
+>>> s = pd.Series([0, 1])
+>>> s += x
+>>> s
+0    123456789012345678
+1    123456789012345679
+dtype: int64
+# fine, as expected
+
+>>> s = pd.Series([0, 1])
+>>> s[[True, True]] += x
+>>> s
+0    123456789012345678
+1    123456789012345679
+dtype: int64
+# also fine
+
+>>> s = pd.Series([0, 1])
+>>> s[[False, True]] += x
+>>> s[[True, False]] += x
+>>> s
+0    123456789012345680  # ????
+1    123456789012345680  # ????
+dtype: int64
+# not fine
+
+# 123456789012345680?
+>>> int(float(x))
+123456789012345680
+```"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/indexing/test_setitem.py' 'pandas/tests/series/indexing/test_where.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/indexing' --ignore='pandas/tests/series/indexing/test_setitem.py' --ignore='pandas/tests/series/indexing/test_where.py'"
+protected_paths = [
+    "pandas/tests/series/indexing/test_setitem.py",
+    "pandas/tests/series/indexing/test_where.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "b3fac8bb94174d6a9832f878bba1a9bd31836eb6"
+timeout_secs = 900
