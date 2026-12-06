@@ -11,7 +11,7 @@ use bluff_core::{AgentInfo, Config, CustomAgent};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
-use crate::commands;
+use crate::shell;
 
 /// Stops a runaway agent from spending without limit.
 pub const MAX_RUN_USD: f64 = 1.0;
@@ -212,6 +212,23 @@ fn custom_version(custom: &CustomAgent) -> Result<String> {
     Ok(version)
 }
 
+/// Creates `trace` and the folder it is in. It fails if the file exists, so a
+/// saved trace is never overwritten.
+fn create_trace(trace: &Path) -> Result<File> {
+    if let Some(folder) = trace.parent() {
+        std::fs::create_dir_all(folder).context("could not create the results folder")?;
+    }
+    File::create_new(trace).with_context(|| format!("could not create {}", trace.display()))
+}
+
+/// The instruction as a file to read from, ready at its start.
+fn instruction_file(instruction: &str) -> Result<File> {
+    let mut input = tempfile::tempfile().context("could not create the instruction file")?;
+    input.write_all(instruction.as_bytes())?;
+    input.rewind()?;
+    Ok(input)
+}
+
 /// Runs another agent on `instruction` inside `work`. It runs on your machine
 /// like any program, with your environment and network, so nothing is hidden
 /// from it. Everything it prints goes to `trace`.
@@ -223,12 +240,8 @@ fn run_custom(
     trace: &Path,
     limit: Duration,
 ) -> Result<AgentRun> {
-    if let Some(folder) = trace.parent() {
-        std::fs::create_dir_all(folder).context("could not create the results folder")?;
-    }
     let version = reported_version(config, &custom_version(custom)?);
-    let output =
-        File::create_new(trace).with_context(|| format!("could not create {}", trace.display()))?;
+    let output = create_trace(trace)?;
 
     // A word is replaced as a whole argument, so the text is never read as an option
     // by us. Whether the agent reads it as one is up to the agent.
@@ -251,18 +264,15 @@ fn run_custom(
     if in_arguments {
         command.stdin(std::process::Stdio::null());
     } else {
-        let mut input = tempfile::tempfile().context("could not create the instruction file")?;
-        input.write_all(instruction.as_bytes())?;
-        input.rewind()?;
-        command.stdin(input);
+        command.stdin(instruction_file(instruction)?);
     }
     let mut child = command
         .spawn()
         .with_context(|| format!("could not start {}", arguments[0]))?;
 
-    let finished = commands::wait(&mut child, limit);
+    let finished = shell::wait(&mut child, limit);
     stop(&mut child)?;
-    if commands::interrupted() {
+    if shell::interrupted() {
         bail!("interrupted");
     }
     let end = match finished? {
@@ -318,16 +328,10 @@ pub fn run(
     if let Some(custom) = &config.custom_agent {
         return run_custom(custom, config, instruction, work, trace, limit);
     }
-    if let Some(folder) = trace.parent() {
-        std::fs::create_dir_all(folder).context("could not create the results folder")?;
-    }
-    let output =
-        File::create_new(trace).with_context(|| format!("could not create {}", trace.display()))?;
+    let output = create_trace(trace)?;
     let mut errors = tempfile::tempfile().context("could not create a log file")?;
     // The instruction goes in on stdin, so it can never be read as an option.
-    let mut input = tempfile::tempfile().context("could not create the instruction file")?;
-    input.write_all(instruction.as_bytes())?;
-    input.rewind()?;
+    let input = instruction_file(instruction)?;
 
     let mut child = Command::new(program)
         .args(arguments(config))
@@ -345,9 +349,9 @@ pub fn run(
         .spawn()
         .with_context(|| format!("could not start {}", program.display()))?;
 
-    let finished = commands::wait(&mut child, limit);
+    let finished = shell::wait(&mut child, limit);
     stop(&mut child)?;
-    if commands::interrupted() {
+    if shell::interrupted() {
         bail!("interrupted");
     }
 

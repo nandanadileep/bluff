@@ -73,7 +73,7 @@ pub fn attach(commits: Vec<Commit>, source: &dyn Source) -> Result<Vec<Candidate
     let mut candidates = Vec::new();
     let total = commits.len();
     for (done, commit) in commits.into_iter().enumerate() {
-        if crate::commands::interrupted() {
+        if crate::shell::interrupted() {
             bail!("interrupted");
         }
         if done % 25 == 0 {
@@ -192,7 +192,7 @@ impl Gh {
                 )
             })?;
         // Ctrl+C reaches `gh` too, and it then fails with nothing to say.
-        if crate::commands::interrupted() {
+        if crate::shell::interrupted() {
             bail!("interrupted");
         }
         if !output.status.success() {

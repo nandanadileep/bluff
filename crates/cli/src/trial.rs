@@ -7,7 +7,7 @@ use bluff_core::{Outcome, Task, TestGroup};
 use crate::agent::AgentEnd;
 use crate::changes;
 use crate::checkout::Checkout;
-use crate::commands::{self, Before};
+use crate::shell::{self, Before};
 
 pub struct Graded {
     pub outcome: Outcome,
@@ -48,7 +48,7 @@ pub fn attempt(
     let clean = prepare(task, limit, true)?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
     let patch = changes::patch(&clean)?;
-    let test = |group, command| commands::test_logged(group, command, clean.path(), limit);
+    let test = |group, command| shell::test_logged(group, command, clean.path(), limit);
     let (outcome, test_output) = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
         (Outcome::Pass, _) => test(TestGroup::PassToPass, &task.pass_to_pass)?,
         other => other,
@@ -70,14 +70,14 @@ fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
         ("fail_to_pass", &task.fail_to_pass, Before::Fails),
         ("pass_to_pass", &task.pass_to_pass, Before::Passes),
     ] {
-        commands::check_before_agent(name, command, expected, checkout.path(), limit)?;
+        shell::check_before_agent(name, command, expected, checkout.path(), limit)?;
     }
     Ok(())
 }
 
 fn prepare(task: &Task, limit: Duration, with_tests: bool) -> Result<Checkout> {
     let checkout = Checkout::create(&task.repo, &task.base_commit)?;
-    commands::setup(&task.setup_command, checkout.path(), limit)?;
+    shell::setup(&task.setup_command, checkout.path(), limit)?;
     if let (true, Some(test_commit)) = (with_tests, &task.test_commit) {
         checkout.add_tests(&task.repo, test_commit, &task.protected_paths)?;
     }

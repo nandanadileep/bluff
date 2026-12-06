@@ -10,7 +10,7 @@ use bluff_core::{Outcome, TestGroup};
 
 use super::{Candidate, Kind, kind};
 use crate::checkout::{Checkout, git, run};
-use crate::commands;
+use crate::shell;
 
 /// A test that passes once and fails once is flaky, so every command runs this
 /// many times.
@@ -112,7 +112,7 @@ enum Steady {
 fn repeat(command: &str, dir: &Path, limit: Duration) -> Result<Steady> {
     let (mut passes, mut fails) = (0, 0);
     for _ in 0..RUNS {
-        match commands::test(TestGroup::FailToPass, command, dir, limit)? {
+        match shell::test(TestGroup::FailToPass, command, dir, limit)? {
             Outcome::Pass => passes += 1,
             Outcome::Fail { .. } => fails += 1,
             _ => return Ok(Steady::TimedOut),
@@ -153,9 +153,9 @@ fn quote(text: &str) -> String {
 
 /// Sets up a checkout. A repo whose old commits cannot be set up is dropped, not an error.
 fn set_up(checkout: &Checkout, setup: &str, limit: Duration) -> Result<Option<Dropped>> {
-    match commands::setup(setup, checkout.path(), limit) {
+    match shell::setup(setup, checkout.path(), limit) {
         Ok(()) => Ok(None),
-        Err(_) if commands::interrupted() => bail!("interrupted"),
+        Err(_) if shell::interrupted() => bail!("interrupted"),
         Err(error) => Ok(Some(Dropped::SetupFailed(format!("{error:#}")))),
     }
 }
@@ -532,5 +532,65 @@ done
         // The same command gives different answers.
         let flaky = check(FLAKY, BASE, &fix("expects value=2\n"), "true");
         assert_eq!(flaky.err(), Some(Dropped::Flaky("with the fix")));
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Test file paths in a few nested folders.
+    fn paths() -> impl Strategy<Value = Vec<String>> {
+        let folder = prop::collection::vec(prop::sample::select(vec!["a", "b", "c"]), 0..4);
+        prop::collection::vec(
+            (folder, prop::sample::select(vec!["test_x.py", "test_y.py"])),
+            1..8,
+        )
+        .prop_map(|files| {
+            files
+                .into_iter()
+                .map(|(mut folder, name)| {
+                    folder.push(name);
+                    folder.join("/")
+                })
+                .collect()
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn every_file_is_in_a_listed_folder_and_no_folder_is_inside_another(files in paths()) {
+            let found = folders(&files);
+            for file in &files {
+                let folder = file.rsplit_once('/').map_or(".", |(folder, _)| folder);
+                let covered = |listed: &String| {
+                    listed == "." || folder == listed || folder.starts_with(&format!("{listed}/"))
+                };
+                prop_assert!(found.iter().any(covered), "{file} is in no listed folder");
+            }
+            for inner in &found {
+                for outer in &found {
+                    let inside = outer == "." || inner.starts_with(&format!("{outer}/"));
+                    prop_assert!(inner == outer || !inside, "{inner} is inside {outer}");
+                }
+            }
+        }
+    }
+
+    // A shell reads the quoted word back as exactly the text that went in. Each
+    // case starts a process, so there are fewer of them.
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(48))]
+        #[test]
+        fn a_quoted_word_reaches_the_shell_unchanged(text in "[^\\x00]{0,24}") {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("printf %s {}", quote(&text)))
+                .output()
+                .unwrap();
+            prop_assert_eq!(String::from_utf8(output.stdout).unwrap(), text);
+        }
     }
 }

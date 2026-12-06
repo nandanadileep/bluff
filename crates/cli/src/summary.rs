@@ -1,13 +1,32 @@
 //! The text `bluff summary` prints for a batch of saved runs.
 
-use bluff_core::{Outcome, TestGroup, TrialResult};
+use std::path::Path;
+use std::process::ExitCode;
+
+use anyhow::{Context, Result, ensure};
+use bluff_core::{Outcome, TestGroup, TrialResult, check_can_pool};
 use evalstats::{
     TaskBootstrap, clopper_pearson, compare_pass_rates, compare_tasks, intraclass_correlation,
     mean, pass_at_k, pass_hat_k, standard_error, task_bootstrap,
 };
 
+use crate::batch;
+
 /// How sure the interval says it is.
 const LEVEL: f64 = 0.95;
+
+/// Prints the summary of the runs saved in `folder`. It runs nothing.
+pub fn show(folder: &Path) -> Result<ExitCode> {
+    let results = batch::load(folder)?;
+    ensure!(
+        !results.is_empty(),
+        "no saved results in {}",
+        folder.display()
+    );
+    check_can_pool(&results).context("the results in this folder do not belong together")?;
+    print!("{}", render(&results));
+    Ok(ExitCode::SUCCESS)
+}
 
 /// How the runs ended. An infra error says nothing about the agent, so it is
 /// not part of the pass rate.

@@ -8,6 +8,7 @@ use tempfile::TempDir;
 
 use crate::checkout::{git, run};
 
+pub mod command;
 pub mod issues;
 pub mod verify;
 pub mod write;
@@ -19,6 +20,7 @@ pub const MAX_FILES: usize = 10;
 /// Lines added plus lines deleted.
 pub const MAX_LINES: u64 = 500;
 
+#[derive(Debug)]
 pub struct Commit {
     pub sha: String,
     pub parent: String,
@@ -32,6 +34,7 @@ pub struct Candidate {
     pub issue: Issue,
 }
 
+#[derive(Debug)]
 pub struct FileChange {
     pub path: String,
     pub lines: u64,
@@ -562,5 +565,58 @@ mod tests {
             fs::write(work.join("tests/test_a.py"), "expects value=1\n").unwrap();
         });
         assert!(matches!(cheat, Outcome::Fail { .. }), "{cheat:?}");
+    }
+}
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    fn commit() -> impl Strategy<Value = Commit> {
+        let subject = prop::sample::select(vec![
+            "BUG: fix a thing (#12)",
+            "REGR: regression (GH#7)",
+            "ENH: add a thing (#3)",
+            "no number here",
+            "DOC: words, see #5",
+        ]);
+        let file = (
+            prop::sample::select(vec![
+                "pkg/a.py",
+                "pkg/tests/test_a.py",
+                "tests/test_b.py",
+                "README.md",
+            ]),
+            0u64..400,
+        )
+            .prop_map(|(path, lines)| FileChange {
+                path: path.into(),
+                lines,
+            });
+        (subject, prop::collection::vec(file, 0..14)).prop_map(|(message, files)| Commit {
+            sha: "a".repeat(40),
+            parent: "b".repeat(40),
+            message: message.into(),
+            files,
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn each_filter_keeps_no_more_than_the_one_before(
+            commits in prop::collection::vec(commit(), 0..30),
+            only in prop::option::of(Just(vec!["BUG".to_string()])),
+        ) {
+            let scanned = commits.len();
+            let (kept, funnel) = filter(commits, only.as_deref());
+            prop_assert_eq!(funnel.scanned, scanned);
+            let mut stages = vec![funnel.scanned, funnel.mention_a_number];
+            stages.extend(funnel.wanted_kind);
+            stages.extend([funnel.change_test_and_source, funnel.small]);
+            prop_assert!(stages.windows(2).all(|pair| pair[0] >= pair[1]), "{stages:?}");
+            prop_assert_eq!(funnel.small, kept.len());
+        }
     }
 }
