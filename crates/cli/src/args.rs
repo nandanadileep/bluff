@@ -416,3 +416,76 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod properties {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    /// Words that are a flag, a command, or a value a flag might take.
+    fn word() -> impl Strategy<Value = String> {
+        prop_oneof![
+            prop::sample::select(vec![
+                "run",
+                "compare",
+                "mine",
+                "summary",
+                "--config",
+                "--model",
+                "--trials",
+                "--max-usd",
+                "--command-limit-secs",
+                "--scan",
+                "--setup",
+                "--pytest",
+                "--max-tasks",
+                "--out",
+                "--only",
+                "--max-issue-chars",
+                "0",
+                "1",
+                "-1",
+                "2.5",
+                "NaN",
+                "inf",
+                "1e999",
+                "x.toml",
+                "BUG,REGR",
+                "",
+            ])
+            .prop_map(String::from),
+            ".{0,12}",
+        ]
+    }
+
+    proptest! {
+        #[test]
+        fn any_words_give_a_command_or_an_error_never_a_crash(
+            words in prop::collection::vec(word(), 0..9)
+        ) {
+            let _ = parse(&words);
+        }
+
+        #[test]
+        fn a_valid_number_of_trials_is_read_back_exactly(
+            trials in 1usize..100_000,
+            usd in 0.01f64..1e6,
+        ) {
+            let words: Vec<String> = [
+                "run".to_string(),
+                "t.toml".into(),
+                "--trials".into(),
+                trials.to_string(),
+                "--max-usd".into(),
+                usd.to_string(),
+            ]
+            .into();
+            let Ok(Command::Run(args)) = parse(&words) else {
+                return Err(TestCaseError::fail("a valid line was refused"));
+            };
+            prop_assert_eq!(args.trials, trials);
+            prop_assert_eq!(args.max_usd, Some(usd));
+        }
+    }
+}
