@@ -6,6 +6,7 @@ mod changes;
 mod checkout;
 mod load;
 mod mine;
+mod power;
 mod results;
 mod run;
 mod shell;
@@ -23,5 +24,6 @@ fn main() -> Result<ExitCode> {
         args::Command::Compare(args) => run::compare(&args),
         args::Command::Mine(args) => mine::command::run(&args),
         args::Command::Summary(folder) => summary::show(&folder),
+        args::Command::Power(args) => power::run(&args),
     }
 }

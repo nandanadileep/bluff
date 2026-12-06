@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use bluff_core::{Outcome, TestGroup, TrialResult, check_can_pool};
 use evalstats::{
     TaskBootstrap, clopper_pearson, compare_pass_rates, compare_tasks, intraclass_correlation,
-    mean, pass_at_k, pass_hat_k, standard_error, task_bootstrap,
+    mean, pass_at_k, pass_hat_k, pilot_sd, standard_error, task_bootstrap,
 };
 
 use crate::batch;
@@ -335,6 +335,13 @@ pub fn render_suite_comparison(first_name: &str, second_name: &str, tasks: &[Tas
              no spread between tasks to measure"
                 .into(),
         ),
+    }
+
+    if let Some(sd) = pilot_sd(&first, &second) {
+        lines.push(format!(
+            "spread of per-task differences: {:.1} percentage points (use it with `bluff power`)",
+            100.0 * sd
+        ));
     }
 
     if same_runs && runs >= 2 {

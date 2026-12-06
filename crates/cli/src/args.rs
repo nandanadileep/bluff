@@ -8,7 +8,8 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--mode
                      --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
                      [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
-                     bluff summary <batch-folder>";
+                     bluff summary <batch-folder>\n       \
+                     bluff power --sd POINTS (--effect POINTS | --tasks N) [--alpha A] [--power P]";
 
 /// What the user asked `bluff` to do.
 #[derive(Debug, PartialEq)]
@@ -20,6 +21,8 @@ pub enum Command {
     Mine(MineArgs),
     /// Print the summary of the runs saved in this folder.
     Summary(PathBuf),
+    /// How many tasks a study needs, or what gap it can see.
+    Power(crate::power::PowerArgs),
 }
 
 #[derive(Debug, PartialEq)]
@@ -76,6 +79,9 @@ pub fn parse(args: &[String]) -> Result<Command> {
     if args.first().map(String::as_str) == Some("summary") {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
         return Ok(Command::Summary(args[1].clone().into()));
+    }
+    if args.first().map(String::as_str) == Some("power") {
+        return crate::power::parse(args).map(Command::Power);
     }
     if args.first().map(String::as_str) == Some("mine") {
         return parse_mine(args).map(Command::Mine);
@@ -409,6 +415,12 @@ mod tests {
             "mine r --setup a --max-tasks 0",
             "mine r --setup a --setup b",
             "summary",
+            "power",
+            "--sd",
+            "--effect",
+            "--tasks",
+            "--alpha",
+            "--power",
             "summary a b",
             "summary --trials",
         ] {
