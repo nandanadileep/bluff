@@ -1,5 +1,8 @@
 //! Statistics for repeated agent runs: numbers in, statistics out.
 
+mod power;
+pub use power::{detectable_effect, paired_power, pilot_sd, tasks_needed};
+
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use statrs::distribution::{ContinuousCDF, Discrete, Hypergeometric, Normal};
