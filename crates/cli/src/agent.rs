@@ -519,7 +519,9 @@ mod tests {
     fn fake(script: &str) -> (TempDir, PathBuf) {
         let dir = TempDir::new().unwrap();
         let program = dir.path().join("claude");
-        let script = format!("#!/bin/sh\n[ \"$1\" = warm-up ] && exit\n{script}\n");
+        // bash, not sh: on Linux `sh` is dash, where `set -m` does not give a
+        // background command its own process group.
+        let script = format!("#!/bin/bash\n[ \"$1\" = warm-up ] && exit\n{script}\n");
         fs::write(&program, script).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
         // The first run of a new program can take seconds on macOS, which would
