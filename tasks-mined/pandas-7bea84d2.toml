@@ -1,0 +1,49 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/7bea84d26835bb98e828e054ea54df1febde92c0
+# The issue: https://github.com/pandas-dev/pandas/issues/31178
+# Review: the fix adds 3 test functions (31 test lines changed) for 16 source lines, READ IT: many tests for one issue
+id = "pandas-7bea84d2"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "264b9d8f97b579a009f77fb171bf0c24d903604a"
+instruction = """
+ewm NaN handling is wrong : simple example
+
+Hello,
+
+It seems that the handling of NaN values returns bad values on this simple case (I'm using pandas 0.25.3)
+
+import numpy as np
+import pandas as pd
+x = np.array([1, np.nan, 5])
+alpha = 0.5
+x_ewm = pd.Series(x).ewm(alpha=alpha, adjust=False).mean()
+x_ewm_simple = alpha * x[2] + ((1 - alpha) **2) * x[0]
+print(x_ewm[2])
+print(x_ewm_simple)
+
+3.6666666666666665
+2.75
+
+According to pandas documentation https://pandas.pydata.org/pandas-docs/stable/reference/api/pandas.DataFrame.ewm.html
+
+When ignore_na is False (default), weights are based on absolute positions. For example, the weights of x and y used in calculating the final weighted average of [x, None, y] are (1-alpha)**2 and 1 (if adjust is True), and (1-alpha)**2 and alpha (if adjust is False).
+
+Can you explain how 3.6666666666666665 is computed? Thank you."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/window/test_ewm.py' 'pandas/tests/window/test_numba.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/window' --ignore='pandas/tests/window/test_ewm.py' --ignore='pandas/tests/window/test_numba.py'"
+protected_paths = [
+    "pandas/tests/window/test_ewm.py",
+    "pandas/tests/window/test_numba.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "7bea84d26835bb98e828e054ea54df1febde92c0"
+timeout_secs = 900

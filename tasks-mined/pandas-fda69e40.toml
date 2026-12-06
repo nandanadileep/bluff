@@ -1,0 +1,120 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/fda69e407ee1aae34997938f91984677b1539407
+# The issue: https://github.com/pandas-dev/pandas/issues/11113
+# Review: the fix adds 4 test functions (75 test lines changed) for 9 source lines, READ IT: many tests for one issue
+id = "pandas-fda69e40"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "3f78c15dd01c22bea029ef4e56de3cabd29e4d31"
+instruction = '''
+qcut does not handle infinite values correctly
+
+Calling qcut with infinite values in a pandas Series should be a well-defined operation, but it tends to produce wrong results or raise (un-obvious) exceptions. I'm using the following snippet to test:
+
+```
+data = range(10) + [np.inf] * n
+s = pd.Series(data, index=data)
+pd.qcut(s, [0.1, 0.9])
+```
+
+When called with n=1, it produces the following result:
+
+```
+0.000000       NaN
+1.000000    [1, 9]
+2.000000    [1, 9]
+3.000000    [1, 9]
+4.000000    [1, 9]
+5.000000    [1, 9]
+6.000000    [1, 9]
+7.000000    [1, 9]
+8.000000    [1, 9]
+9.000000    [1, 9]
+inf            NaN
+dtype: category
+Categories (1, object): [[1, 9]]
+```
+
+I don't think that the 0 value and the inf should get assigned to NaN bins. When called with n=2, it now produces:
+
+```
+0.000000           NaN
+1.000000           NaN
+2.000000    [1.1, inf]
+3.000000    [1.1, inf]
+4.000000    [1.1, inf]
+5.000000    [1.1, inf]
+6.000000    [1.1, inf]
+7.000000    [1.1, inf]
+8.000000    [1.1, inf]
+9.000000    [1.1, inf]
+inf         [1.1, inf]
+inf         [1.1, inf]
+dtype: category
+Categories (1, object): [[1.1, inf]]
+```
+
+Again, the binning looks suspicious to me... And when called with n >= 3, I get the following exception:
+
+```
+TypeError                                 Traceback (most recent call last)
+<ipython-input-29-db4904bb94b0> in <module>()
+      1 data = range(10) + [np.inf] * 3
+      2 s = pd.Series(data, index=data)
+----> 3 pd.qcut(s, [0.1, 0.9])
+
+C:\Anaconda\lib\site-packages\pandas\tools\tile.pyc in qcut(x, q, labels, retbins, precision)
+    167     bins = algos.quantile(x, quantiles)
+    168     return _bins_to_cuts(x, bins, labels=labels, retbins=retbins,precision=precision,
+--> 169                          include_lowest=True)
+    170 
+    171 
+
+C:\Anaconda\lib\site-packages\pandas\tools\tile.pyc in _bins_to_cuts(x, bins, right, labels, retbins, precision, name, include_lowest)
+    201                 try:
+    202                     levels = _format_levels(bins, precision, right=right,
+--> 203                                             include_lowest=include_lowest)
+    204                 except ValueError:
+    205                     increases += 1
+
+C:\Anaconda\lib\site-packages\pandas\tools\tile.pyc in _format_levels(bins, prec, right, include_lowest)
+    240         levels = []
+    241         for a, b in zip(bins, bins[1:]):
+--> 242             fa, fb = fmt(a), fmt(b)
+    243 
+    244             if a != b and fa == fb:
+
+C:\Anaconda\lib\site-packages\pandas\tools\tile.pyc in <lambda>(v)
+    236 def _format_levels(bins, prec, right=True,
+    237                    include_lowest=False):
+--> 238     fmt = lambda v: _format_label(v, precision=prec)
+    239     if right:
+    240         levels = []
+
+C:\Anaconda\lib\site-packages\pandas\tools\tile.pyc in _format_label(x, precision)
+    274                     return '%d' % (-whole - 1)
+    275                 else:
+--> 276                     return '%d' % (whole + 1)
+    277 
+    278             if 'e' in val:
+
+TypeError: %d format: a number is required, not numpy.float64
+```
+
+... which doesn't look very related to the cause at first glance. What is happening here is that the value passed to `_format_label()` and then to the `%` operator is a NaN, which is doesn't support.'''
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape/test_qcut.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape' --ignore='pandas/tests/reshape/test_qcut.py'"
+protected_paths = [
+    "pandas/tests/reshape/test_qcut.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "fda69e407ee1aae34997938f91984677b1539407"
+timeout_secs = 900

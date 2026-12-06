@@ -1,0 +1,238 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/1a90ff8b4d1889f5d444ebd1ef183efe5e095283
+# The issue: https://github.com/pandas-dev/pandas/issues/61491
+# Review: the fix adds 1 test functions (37 test lines changed) for 5 source lines
+id = "pandas-1a90ff8b"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "2b48343468b79edb4fc8859a170ae6bf53dc4404"
+instruction = """
+BUG: If you add _metadata to a custom subclass of Series, the sequence name is lost when indexing
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [x] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+
+
+class MySeq(pd.Series):
+    
+    _metadata = ['property']
+    
+    @property
+    def _constructor(self):
+        return MySeq
+
+
+seq = MySeq([*'abc'], name='data')
+
+assert seq.name == 'data'
+assert seq[1:2].name == 'data'
+assert seq[[1, 2]].name is None
+assert seq.drop_duplicates().name is None
+```
+
+### Issue Description
+
+<kbd>pandas 2.2.3</kbd>
+
+Let’s consider two variants of defining a custom subtype of `pandas.Series`. In the first one, no [custom properties][1] are added, while in the second one, custom metadata is included:
+
+```python
+import pandas as pd
+
+
+class MySeries(pd.Series):
+
+    @property
+    def _constructor(self):
+        return MySeries
+
+
+seq = MySeries([*'abc'], name='data')
+
+print(f'''Case without _metadata:
+  {isinstance(seq[0:1], MySeries) = }
+  {isinstance(seq[[0, 1]], MySeries) = }
+  {seq[0:1].name = }  
+  {seq[[0, 1]].name = }
+''')
+
+class MySeries(pd.Series):
+
+    _metadata = ['property']
+
+    @property
+    def _constructor(self):
+        return MySeries
+
+
+seq = MySeries([*'abc'], name='data')
+seq.property = 'MyProperty'
+
+print(f'''Case with defined _metadata:
+  {isinstance(seq[0:1], MySeries) = }
+  {isinstance(seq[[0, 1]], MySeries) = }
+  {seq[0:1].name = }  
+  {seq[[0, 1]].name = }
+  {getattr(seq[0:1], 'property', 'NA') = }  
+  {getattr(seq[[0, 1]], 'property', 'NA') = }  
+''')
+```
+
+The output of the code above will be:
+
+```none
+Case without _metadata:
+  isinstance(seq[0:1], MySeries) = True
+  isinstance(seq[[0, 1]], MySeries) = True
+  seq[0:1].name = 'data'  
+  seq[[0, 1]].name = 'data'
+
+Case with defined _metadata:
+  isinstance(seq[0:1], MySeries) = True
+  isinstance(seq[[0, 1]], MySeries) = True
+  seq[0:1].name = 'data'  
+  seq[[0, 1]].name = None         <<< Problematic result of indexing
+  getattr(seq[0:1], 'property', 'NA') = 'MyProperty'  
+  getattr(seq[[0, 1]], 'property', 'NA') = 'MyProperty'  
+```
+
+So, if `_metadata` is defined, the sequence name is preserved when slicing, but **lost when indexing with a list**, whereas without `_metadata` the name is preserved in both cases.
+
+As a workaround we can add `'name'` to `_metadata`:
+
+```python
+class MySeries(pd.Series):
+
+    _metadata = ['property', 'name']
+
+    @property
+    def _constructor(self):
+        return MySeries
+
+
+seq = MySeries([*'abc'], name='data')
+
+assert seq[0:1].name == 'data'
+assert seq[[0, 1]].name == 'data' 
+```
+
+However, I'm not sure if there's no deferred issues caused by treating `name` as a metadata attribute.
+
+The problem arose when applying PyJanitor methods to user-defined DataFrames with `_metadata`. Specifically, `drop_duplicates` was applied to a separate column, followed by an attempt to access its `name` in order to combine the result into a new DataFrame.
+
+  [1]: https://pandas.pydata.org/pandas-docs/stable/development/extending.html#define-original-properties
+
+
+### Expected Behavior
+
+```python
+import pandas as pd
+
+
+class MySeq(pd.Series):
+    
+    _metadata = ['property']
+    
+    @property
+    def _constructor(self):
+        return MySeq
+
+
+seq = MySeq([*'abc'], name='data')
+
+assert seq[[1, 2]].name  == 'data'
+assert seq.drop_duplicates().name  == 'data'
+```
+
+### Installed Versions
+
+<details>
+
+INSTALLED VERSIONS
+------------------
+commit                : cfe54bd5da48095f4c599a58a1ce8ccc0906b668
+python                : 3.13.2
+python-bits           : 64
+OS                    : Linux
+OS-release            : 4.15.0-213-generic
+Version               : #224-Ubuntu SMP Mon Jun 19 13:30:12 UTC 2023
+machine               : x86_64
+processor             : x86_64
+byteorder             : little
+LC_ALL                : None
+LANG                  : en_US.UTF-8
+LOCALE                : en_US.UTF-8
+
+pandas                : 3.0.0.dev0+2124.gcfe54bd5da
+numpy                 : 2.3.0.dev0+git20250304.6611d55
+dateutil              : 2.9.0.post0
+pip                   : 24.3.1
+Cython                : None
+sphinx                : None
+IPython               : None
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : None
+bottleneck            : None
+fastparquet           : None
+fsspec                : None
+html5lib              : None
+hypothesis            : None
+gcsfs                 : None
+jinja2                : None
+lxml.etree            : None
+matplotlib            : None
+numba                 : None
+numexpr               : None
+odfpy                 : None
+openpyxl              : None
+psycopg2              : None
+pymysql               : None
+pyarrow               : None
+pyiceberg             : None
+pyreadstat            : None
+pytest                : None
+python-calamine       : None
+pytz                  : None
+pyxlsb                : None
+s3fs                  : None
+scipy                 : None
+sqlalchemy            : None
+tables                : None
+tabulate              : None
+xarray                : None
+xlrd                  : None
+xlsxwriter            : None
+zstandard             : None
+tzdata                : 2025.2
+qtpy                  : None
+pyqt5                 : None
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/test_subclass.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series' --ignore='pandas/tests/series/test_subclass.py'"
+protected_paths = [
+    "pandas/tests/series/test_subclass.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "1a90ff8b4d1889f5d444ebd1ef183efe5e095283"
+timeout_secs = 900

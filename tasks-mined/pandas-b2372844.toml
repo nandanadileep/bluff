@@ -1,0 +1,100 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/b2372844b83449d0223db9437efc8f8affecb645
+# The issue: https://github.com/pandas-dev/pandas/issues/18463
+# Review: the fix adds 4 test functions (79 test lines changed) for 13 source lines, READ IT: many tests for one issue
+id = "pandas-b2372844"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "a0eb2bb5beb86e3dbfe88c58dd812e3bc618e8cf"
+instruction = """
+assert_frame_equal not differentiating NaN and None within object dtype
+
+#### Code Sample, a copy-pastable example if possible
+
+```python
+df1 = pd.DataFrame([['foo', 'bar', 'baz'], [None, None, None]])
+df2 = pd.DataFrame([['foo', 'bar', 'baz'], [np.nan, np.nan, np.nan]])
+tm.assert_frame_equal(df1, df2)
+```
+#### Problem description
+
+No ``AssertionError`` gets raised in this case, even though I would not expect ``None`` and ``np.nan`` to be considered equal values (I found this while testing #18450)
+
+Note that if you simply compared a DataFrame with only ``np.nan`` with another containing only ``None`` you would get an ``AttributeError`` that the dtypes are different (``float64`` vs ``object``) but because the missing values are mixed into object dtypes here I think that differentiation gets lost
+
+#### Expected Output
+
+    AssertionError: DataFrame.iloc[1, :] are different
+
+#### Output of ``pd.show_versions()``
+
+<details>
+
+[paste the output of ``pd.show_versions()`` here below this line]
+INSTALLED VERSIONS
+------------------
+commit: d64995a4fcc3269dff4366988230563b8aeffb9f
+python: 3.6.2.final.0
+python-bits: 64
+OS: Darwin
+OS-release: 17.2.0
+machine: x86_64
+processor: i386
+byteorder: little
+LC_ALL: None
+LANG: en_US.UTF-8
+LOCALE: en_US.UTF-8
+
+pandas: 0.22.0.dev0+205.gd64995a4f
+pytest: 3.2.5
+pip: 9.0.1
+setuptools: 36.4.0
+Cython: 0.26
+numpy: 1.13.1
+scipy: None
+pyarrow: None
+xarray: None
+IPython: 6.2.1
+sphinx: 1.6.3
+patsy: None
+dateutil: 2.6.1
+pytz: 2017.2
+blosc: None
+bottleneck: None
+tables: None
+numexpr: None
+feather: None
+matplotlib: None
+openpyxl: None
+xlrd: None
+xlwt: None
+xlsxwriter: None
+lxml: None
+bs4: None
+html5lib: None
+sqlalchemy: None
+pymysql: None
+psycopg2: None
+jinja2: 2.9.6
+s3fs: None
+fastparquet: None
+pandas_gbq: None
+pandas_datareader: None
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes/test_missing.py' 'pandas/tests/util/test_assert_series_equal.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes' 'pandas/tests/util' --ignore='pandas/tests/dtypes/test_missing.py' --ignore='pandas/tests/util/test_assert_series_equal.py'"
+protected_paths = [
+    "pandas/tests/dtypes/test_missing.py",
+    "pandas/tests/util/test_assert_series_equal.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "b2372844b83449d0223db9437efc8f8affecb645"
+timeout_secs = 900

@@ -1,0 +1,49 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/8386639457abf027b7f2f8ea259811c6ae1f420d
+# The issue: https://github.com/pandas-dev/pandas/issues/72509
+# Review: the fix adds 1 test functions (8 test lines changed) for 2 source lines
+id = "pandas-83866394"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "9e4cb3c6793df992beeb427bfb14f6b201ed4d0c"
+instruction = """
+BUG: Index.map to tuples drops a falsy index name (0 or "")
+
+### Reproducible Example
+
+```python
+import pandas as pd
+
+pd.Index([1, 2], name=0).map(lambda v: (v, v)).names
+# FrozenList([None, None]); expected [0, 0]
+pd.Index([1, 2], name="x").map(lambda v: (v, v)).names
+# FrozenList(['x', 'x'])
+```
+
+### Issue Description
+
+When `Index.map` returns tuples, the result is a MultiIndex, and the original name is copied to every level. But `Index.map` (`pandas/core/indexes/base.py`) checks `elif self.name:` rather than `self.name is not None`, so a falsy name such as `0` or `""` is dropped.
+
+### Expected Behavior
+
+Falsy names are kept, the same as truthy ones.
+
+This should be a good first issue: change the check to `self.name is not None` and add a test with `name=0` and `name=""`.
+
+AI disclosure: investigated and drafted with Claude Code (`claude opus 5.5`)."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/test_base.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes' --ignore='pandas/tests/indexes/test_base.py'"
+protected_paths = [
+    "pandas/tests/indexes/test_base.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "8386639457abf027b7f2f8ea259811c6ae1f420d"
+timeout_secs = 900

@@ -1,0 +1,34 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/debd4a7671532a4d6b671f6b5fc065e909dfe38a
+# The issue: https://github.com/pandas-dev/pandas/issues/31389
+# Review: the fix adds 4 test functions (52 test lines changed) for 52 source lines, READ IT: many tests for one issue
+id = "pandas-debd4a76"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "99cc00d91e491d361393deea40447f66e3339ea4"
+instruction = """
+Handle ExtensionArrays in cut
+
+Followup to https://github.com/pandas-dev/pandas/pull/31290. Currently `pd.cut` doesn't play nicely with all extension arrays. To support them, I think we'll need one addition to the interface.
+
+We need an array of integers to pass to searchsorted in https://github.com/pandas-dev/pandas/blob/4edcc5541ff3f6470f5e3c083cb83136119e6f0c/pandas/core/reshape/tile.py#L394. I think the only requirement is that the integer-encoded values need to have the same ordering as the original values. (I forget the math term for this type of mapping).
+
+It doesn't matter what value is used for missing values, as long as it's distinct.
+
+We can't quite use `factorize(arr)[0]` since it doesn't have the ordering requirement."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape/test_cut.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape' --ignore='pandas/tests/reshape/test_cut.py'"
+protected_paths = [
+    "pandas/tests/reshape/test_cut.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "debd4a7671532a4d6b671f6b5fc065e909dfe38a"
+timeout_secs = 900

@@ -1,0 +1,126 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/0b99851b0d29ec23b70c9b6b04abfed08a2cd882
+# The issue: https://github.com/pandas-dev/pandas/issues/70811
+# Review: the fix adds 3 test functions (34 test lines changed) for 2 source lines, READ IT: many tests for one issue
+id = "pandas-0b99851b"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "b67a0ee6193a1b2eed8916871a7a30bcd48ca4fb"
+instruction = """
+BUG: str.get_dummies misinterprets literal separators on object dtype
+
+> Update after triage: This issue has been reclassified as a bug. PR #70812 has been revised to treat the separator literally in the object implementation, matching the Arrow implementation, without adding a public `regex` parameter.
+>
+> The original proposal below is retained for context; its proposed API change has been superseded by this approach.
+
+### Feature Type
+
+- [ ] Adding new functionality to pandas
+
+- [x] Changing existing functionality in pandas
+
+- [ ] Removing existing functionality in pandas
+
+
+### Problem Description
+
+> I would like to use Series.str.get_dummies with a literal separator that contains spaces and a pipe, without preprocessing the input strings.
+>
+> For example:
+>
+> ```python
+> import pandas as pd
+>
+> s = pd.Series(
+>     ["Remote | On site", "Remote", "On site"],
+>     dtype=object,
+> )
+>
+> print(s.str.get_dummies(sep=" | ").to_dict(orient="list"))
+> ```
+>
+> On pandas 3.0.6, this produces:
+>
+> ```python
+> {
+>     "On": [0, 0, 0],
+>     "Remote": [1, 1, 0],
+>     "site": [0, 0, 0],
+>     "|": [0, 0, 0],
+> }
+> ```
+>
+> The separator is not treated literally, multi-word category names are split, and the indicator values are incorrect.
+>
+> There is currently no regex=False argument that would let callers request literal separator handling directly.
+
+### Feature Description
+
+> Add a keyword-only regex parameter to Series.str.get_dummies:
+>
+> ```python
+> def get_dummies(self, sep="|", dtype=None, *, regex=True):
+>     ...
+> ```
+>
+> Proposed behavior:
+>
+> - regex=False: always interpret sep as a literal string.
+> - regex=True, or omitting the argument: preserve the existing separator handling and results.
+>
+> The new literal mode would allow:
+>
+> ```python
+> s.str.get_dummies(sep=" | ", regex=False)
+> ```
+>
+> Expected result:
+>
+> ```python
+> {
+>     "On site": [1, 0, 1],
+>     "Remote": [1, 1, 0],
+> }
+> ```
+>
+> Compatibility is a requirement of this proposal. Existing calls should retain their behavior, including calls using the default single-character separator "|".
+>
+> In particular, regex=True would be a compatibility setting here. It should not be forwarded directly as regex=True to str.split, because the existing Python implementation uses str.split's default regex=None behavior. The existing Arrow implementation also needs to retain its current behavior.
+>
+> This proposal adds an explicit literal mode. It does not attempt to redesign or expand regular-expression support in the existing default mode.
+>
+> Tests should cover literal separators with regex metacharacters, multi-word labels, existing default behavior, string backends, and Index.str.get_dummies.
+
+### Alternative Solutions
+
+> For consistently formatted input, a workaround is to replace the separator before encoding:
+>
+> ```python
+> s.str.replace(" | ", "|", regex=False).str.get_dummies(sep="|")
+> ```
+>
+> This requires an extra preprocessing step and changes the input representation solely to work around separator interpretation.
+>
+> An explicit regex=False argument would make the intended behavior directly expressible in get_dummies while preserving existing behavior for callers who do not opt in.
+
+### Additional Context
+
+> A local prototype adds the parameter, forwards it through the relevant implementations, and uses literal splitting only when regex=False. The default path preserves existing behavior.
+>
+> The prototype also includes regression tests and documentation explaining the compatibility semantics of regex=True."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/strings/test_get_dummies.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/strings' --ignore='pandas/tests/strings/test_get_dummies.py'"
+protected_paths = [
+    "pandas/tests/strings/test_get_dummies.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "0b99851b0d29ec23b70c9b6b04abfed08a2cd882"
+timeout_secs = 900

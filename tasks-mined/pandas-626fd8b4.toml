@@ -1,0 +1,160 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/626fd8b4531c341891d6a96814c37d6eb7f2f60e
+# The issue: https://github.com/pandas-dev/pandas/issues/10640
+# Review: the fix adds 2 test functions (23 test lines changed) for 12 source lines
+id = "pandas-626fd8b4"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "2a57460ae305973b9386436e8a04d758612b66fa"
+instruction = """
+When transposing a datetime index without time and using to_html, time is added to column titles.
+
+As outlined in my [stackoverflow question](http://stackoverflow.com/questions/31520033/how-to-stop-pandas-adding-time-to-column-title-after-transposing-a-datetime-inde), pandas `to_html()` doesn't behave consistently with a datetime index after being transposed. 
+
+A simple example:
+
+```
+import pandas as pd
+import numpy as np
+
+df = pd.DataFrame(np.random.randn(5, 5), columns = ['a', 'b', 'c', 'd', 'e'], index = ["2015-01-05","2015-01-04","2015-01-03","2015-01-02","2015-01-01"])
+df.index = pd.to_datetime(df.index)
+```
+
+Then `df.to_html()` outputs:
+
+```
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>a</th>
+      <th>b</th>
+      <th>c</th>
+      <th>d</th>
+      <th>e</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>2015-01-05</th>
+      <td>-0.025414</td>
+      <td>0.001241</td>
+      <td>-0.110182</td>
+      <td>0.101301</td>
+      <td>0.904187</td>
+    </tr>
+    <tr>
+      <th>2015-01-04</th>
+      <td>-0.113769</td>
+      <td>1.490484</td>
+      <td>0.386378</td>
+      <td>0.152447</td>
+      <td>0.440914</td>
+    </tr>
+    <tr>
+      <th>2015-01-03</th>
+      <td>-0.807287</td>
+      <td>0.161482</td>
+      <td>-0.255942</td>
+      <td>0.041502</td>
+      <td>-0.314685</td>
+    </tr>
+    <tr>
+      <th>2015-01-02</th>
+      <td>-0.849947</td>
+      <td>0.600126</td>
+      <td>-1.516112</td>
+      <td>-0.571000</td>
+      <td>0.013668</td>
+    </tr>
+    <tr>
+      <th>2015-01-01</th>
+      <td>-0.421461</td>
+      <td>-0.287318</td>
+      <td>-1.411263</td>
+      <td>-0.088717</td>
+      <td>-0.823639</td>
+    </tr>
+  </tbody>
+</table>
+```
+
+Where as `df.T.to_html()` adds time (00:00:00) to the column titles:
+
+```
+<table border="1" class="dataframe">
+  <thead>
+    <tr style="text-align: right;">
+      <th></th>
+      <th>2015-01-05 00:00:00</th>
+      <th>2015-01-04 00:00:00</th>
+      <th>2015-01-03 00:00:00</th>
+      <th>2015-01-02 00:00:00</th>
+      <th>2015-01-01 00:00:00</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <th>a</th>
+      <td>-0.025414</td>
+      <td>-0.113769</td>
+      <td>-0.807287</td>
+      <td>-0.849947</td>
+      <td>-0.421461</td>
+    </tr>
+    <tr>
+      <th>b</th>
+      <td>0.001241</td>
+      <td>1.490484</td>
+      <td>0.161482</td>
+      <td>0.600126</td>
+      <td>-0.287318</td>
+    </tr>
+    <tr>
+      <th>c</th>
+      <td>-0.110182</td>
+      <td>0.386378</td>
+      <td>-0.255942</td>
+      <td>-1.516112</td>
+      <td>-1.411263</td>
+    </tr>
+    <tr>
+      <th>d</th>
+      <td>0.101301</td>
+      <td>0.152447</td>
+      <td>0.041502</td>
+      <td>-0.571000</td>
+      <td>-0.088717</td>
+    </tr>
+    <tr>
+      <th>e</th>
+      <td>0.904187</td>
+      <td>0.440914</td>
+      <td>-0.314685</td>
+      <td>0.013668</td>
+      <td>-0.823639</td>
+    </tr>
+  </tbody>
+</table>
+```
+
+This behaviour is inconsistent.
+
+A remedy was found by [EdChum on stackoverflow](http://stackoverflow.com/a/31520529/1510846)."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats/test_to_html.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats' --ignore='pandas/tests/io/formats/test_to_html.py'"
+protected_paths = [
+    "pandas/tests/io/formats/test_to_html.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "626fd8b4531c341891d6a96814c37d6eb7f2f60e"
+timeout_secs = 900

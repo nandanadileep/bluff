@@ -1,0 +1,48 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/ca8d2daa1bf8f30f4d1ce26dfad6792f590e298d
+# The issue: https://github.com/pandas-dev/pandas/issues/35251
+# Review: the fix adds 1 test functions (25 test lines changed) for 6 source lines
+id = "pandas-ca8d2daa"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "ea9adce7db97709a477308467c90c2ee24d23d60"
+instruction = """
+Inconsistent NA handling for BinGrouper and Grouper
+
+BinGrouper and Grouper handle NA values differently when looking at the codes.
+
+```python
+In [79]: df = pd.DataFrame({"A": [1, 2, 3]}, index=pd.PeriodIndex([pd.NaT, pd.NaT, pd.NaT], freq="D"))
+
+In [80]: a = df.groupby(df.index).grouper
+
+In [81]: b = df.resample("1D")._get_binner()[1]
+
+In [82]: a.codes
+Out[82]: [array([-1, -1, -1])]
+
+In [83]: b.codes
+Out[83]: [array([], dtype=int64)]
+```
+
+With https://github.com/pandas-dev/pandas/pull/34998, this can cause a false positive on the apply `group_index` warning if you have an all NA group.
+
+Ideally they have the same representation (I think all `-1` is correct).
+
+xref https://github.com/pandas-dev/pandas/pull/34998#issuecomment-652497050."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/groupby/methods/test_value_counts.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/groupby/methods' --ignore='pandas/tests/groupby/methods/test_value_counts.py'"
+protected_paths = [
+    "pandas/tests/groupby/methods/test_value_counts.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "ca8d2daa1bf8f30f4d1ce26dfad6792f590e298d"
+timeout_secs = 900

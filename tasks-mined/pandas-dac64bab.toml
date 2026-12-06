@@ -1,0 +1,123 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/dac64babb655672d59fcbf4193beb500f50f38b3
+# The issue: https://github.com/pandas-dev/pandas/issues/61812
+# Review: the fix adds 11 test functions (134 test lines changed) for 63 source lines, READ IT: many tests for one issue
+id = "pandas-dac64bab"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "33c733d73681e5e1b4f2943be42f3e8e7c4ed816"
+instruction = """
+BUG: Dataframe.aggregate drops pyarrow backend for lambda aggregation functions
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [x] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+import numpy as np
+
+df = pd.DataFrame(data={"A": [np.nan, 1]}, dtype="double[pyarrow]")
+
+df.aggregate(lambda x: x.mean()).dtypes
+```
+
+### Issue Description
+
+The input is a dataframe with a pyarrow backend but the output uses numpy float64.
+This behaviour is very inconsistent especially considering that, if called like this: `df.aggregate("mean").dtypes` the output is a "double[pyarrow]".
+
+### Expected Behavior
+
+I expect the returned dtypes to be double[pyarrow], since pyarrow type was given as input (based on https://github.com/pandas-dev/pandas/issues/53831).
+
+### Installed Versions
+
+<details>
+INSTALLED VERSIONS
+------------------
+commit                : c888af6d0bb674932007623c0867e1fbd4bdc2c6
+python                : 3.11.9
+python-bits           : 64
+OS                    : Windows
+OS-release            : 10
+Version               : 10.0.22631
+machine               : AMD64
+processor             : Intel64 Family 6 Model 143 Stepping 8, GenuineIntel
+byteorder             : little
+LC_ALL                : None
+LANG                  : en_US.UTF-8
+LOCALE                : English_United States.1252
+
+pandas                : 2.3.1
+numpy                 : 2.2.5
+pytz                  : 2025.2
+dateutil              : 2.9.0.post0
+pip                   : 25.1.1
+Cython                : None
+sphinx                : 8.2.3
+IPython               : 9.2.0
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : 4.13.4
+blosc                 : None
+bottleneck            : None
+dataframe-api-compat  : None
+fastparquet           : None
+fsspec                : None
+html5lib              : None
+hypothesis            : None
+gcsfs                 : None
+jinja2                : 3.1.6
+lxml.etree            : 5.4.0
+matplotlib            : None
+numba                 : None
+numexpr               : None
+odfpy                 : None
+openpyxl              : 3.1.5
+pandas_gbq            : None
+psycopg2              : None
+pymysql               : None
+pyarrow               : 20.0.0
+pyreadstat            : None
+pytest                : 8.3.5
+python-calamine       : None
+pyxlsb                : None
+s3fs                  : None
+scipy                 : 1.15.3
+sqlalchemy            : 2.0.40
+tables                : None
+tabulate              : 0.9.0
+xarray                : 2025.4.0
+xlrd                  : 2.0.1
+xlsxwriter            : 3.2.5
+zstandard             : None
+tzdata                : 2025.2
+qtpy                  : None
+pyqt5                 : None
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/apply/test_frame_apply.py' 'pandas/tests/frame/methods/test_cov_corr.py' 'pandas/tests/frame/test_reductions.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/apply' 'pandas/tests/frame' --ignore='pandas/tests/apply/test_frame_apply.py' --ignore='pandas/tests/frame/methods/test_cov_corr.py' --ignore='pandas/tests/frame/test_reductions.py'"
+protected_paths = [
+    "pandas/tests/apply/test_frame_apply.py",
+    "pandas/tests/frame/methods/test_cov_corr.py",
+    "pandas/tests/frame/test_reductions.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "dac64babb655672d59fcbf4193beb500f50f38b3"
+timeout_secs = 900

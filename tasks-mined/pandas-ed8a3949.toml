@@ -1,0 +1,67 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/ed8a39496c072828a2dc1f223acb60f67ab81aab
+# The issue: https://github.com/pandas-dev/pandas/issues/53675
+# Review: the fix adds 2 test functions (35 test lines changed) for 96 source lines
+id = "pandas-ed8a3949"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "b2212bfc928bd59193fd9d5e1e6d47e998732d30"
+instruction = """
+DOC: `.to_string` `float_format` behavior inconsistent with documentation and different for extension types
+
+### Pandas version checks
+
+- [X] I have checked that the issue still exists on the latest versions of the docs on `main` [here](https://pandas.pydata.org/docs/dev/)
+
+
+### Location of the documentation
+
+https://pandas.pydata.org/pandas-docs/stable/reference/api/pandas.DataFrame.to_string.html
+
+### Documentation problem
+
+`DataFrame.to_string` docstring says `float_format` should be "one-parameter function, optional, default None", but passing a format string (e.g. `'%.3e'`) works too, like in `.to_csv`, for NumPy float type columns/series.
+
+However, unlike `.to_csv`, `.to_string` with `float_format` string fails with `TypeError: 'str' object is not callable` for float extension type columns/series.
+
+```python
+s = pd.Series([1.1, 2.2, 3.3])
+
+# works
+s.to_csv(float_format="%.3e")
+s.convert_dtypes().to_csv(float_format="%.3e")
+s.to_string(float_format="%.3e")
+
+# fails
+s.convert_dtypes().to_string(float_format="%.3e")
+```
+
+xref: #9448 https://github.com/pandas-dev/pandas-stubs/issues/730
+
+### Suggested fix for documentation
+
+It would be nice for the documentation to reflect that a format string can be used, but probably the issue with extension types should be fixed first.
+
+Note also that `FloatFormatType`, used in the internal typing of `DataFrame.to_string`,
+
+https://github.com/pandas-dev/pandas/blob/abcd440e11d061171b0a4eeb058748629a288568/pandas/core/frame.py#L1149
+
+does include `str` as an option.
+
+https://github.com/pandas-dev/pandas/blob/abcd440e11d061171b0a4eeb058748629a288568/pandas/_typing.py#L303"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats/test_to_string.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats' --ignore='pandas/tests/io/formats/test_to_string.py'"
+protected_paths = [
+    "pandas/tests/io/formats/test_to_string.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "ed8a39496c072828a2dc1f223acb60f67ab81aab"
+timeout_secs = 900

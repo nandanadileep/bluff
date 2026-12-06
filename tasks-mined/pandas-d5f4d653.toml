@@ -1,0 +1,163 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/d5f4d6536dd428e7f25734157a3343f95e0b0197
+# The issue: https://github.com/pandas-dev/pandas/issues/57083
+# Review: the fix adds 3 test functions (44 test lines changed) for 16 source lines, READ IT: many tests for one issue
+id = "pandas-d5f4d653"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "7de707e9987d0e20b7d37ecc7306fb5f797afef1"
+instruction = """
+BUG: possible inconsistency between `inplace=True` and `inplace=False` in `DataFrame.where/mask`
+
+### Pandas version checks
+
+- [X] I have checked that this issue has not already been reported.
+
+- [X] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [X] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+
+# examples from docstrings, inplace=False
+s = pd.Series(range(5))
+t = pd.Series([True, False])
+print(s.where(t, 99))
+# 0     0
+# 1    99
+# 2    99
+# 3    99
+# 4    99
+# dtype: int64
+print(s.mask(t, 99))
+# 0    99
+# 1     1
+# 2    99
+# 3    99
+# 4    99
+# dtype: int64
+
+# inplace=True
+s = pd.Series(range(5))
+s.where(t, 99, inplace=True)
+print(s)
+# 0     0
+# 1    99
+# 2     2
+# 3     3
+# 4     4
+# dtype: int64
+s = pd.Series(range(5))
+s.mask(t, 99, inplace=True)
+print(s)
+# 0    99
+# 1     1
+# 2     2
+# 3     3
+# 4     4
+# dtype: int64
+```
+
+
+### Issue Description
+
+The first two examples are from the docstrings of `DataFrame.where` and `DataFrame.mask`. They agree with the documentations regarding how to fill the values of `cond` on misaligned index positions.
+However, when `inplace=True`, the results are different from `inplace=False` for both `where` and `mask`.
+
+### Expected Behavior
+
+I would expect `inplace` parameter does not affect the results. But I notice the first line of code below in the source code of `where`. So I wonder is this behaviour expected?
+Thank you in advance.
+https://github.com/pandas-dev/pandas/blob/d928a5cc222be5968b2f1f8a5f8d02977a8d6c2d/pandas/core/generic.py#L10665-L10674
+
+### Installed Versions
+
+<details>
+
+INSTALLED VERSIONS
+------------------
+commit                : 4c520e35f95429ceaf91ea67cd2ced5aabba9619
+python                : 3.10.13.final.0
+python-bits           : 64
+OS                    : Linux
+OS-release            : 5.10.16.3-microsoft-standard-WSL2
+Version               : #1 SMP Fri Apr 2 22:23:49 UTC 2021
+machine               : x86_64
+processor             : x86_64
+byteorder             : little
+LC_ALL                : None
+LANG                  : C.UTF-8
+LOCALE                : en_US.UTF-8
+
+pandas                : 2.2.0dev0+743.g4c520e35f9
+numpy                 : 1.26.2
+pytz                  : 2023.3.post1
+dateutil              : 2.8.2
+setuptools            : 68.2.2
+pip                   : 23.3.1
+Cython                : 3.0.5
+pytest                : 7.4.3
+hypothesis            : 6.91.0
+sphinx                : 7.2.6
+blosc                 : None
+feather               : None
+xlsxwriter            : None
+lxml.etree            : None
+html5lib              : None
+pymysql               : None
+psycopg2              : None
+jinja2                : 3.1.2
+IPython               : 8.18.1
+pandas_datareader     : None
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : None
+bottleneck            : None
+dataframe-api-compat  : None
+fastparquet           : None
+fsspec                : None
+gcsfs                 : None
+matplotlib            : 3.8.2
+numba                 : 0.58.1
+numexpr               : 2.8.7
+odfpy                 : None
+openpyxl              : 3.1.2
+pandas_gbq            : None
+pyarrow               : 14.0.1
+pyreadstat            : None
+python-calamine       : None
+pyxlsb                : 1.0.10
+s3fs                  : None
+scipy                 : None
+sqlalchemy            : None
+tables                : None
+tabulate              : 0.9.0
+xarray                : None
+xlrd                  : 2.0.1
+zstandard             : None
+tzdata                : 2023.3
+qtpy                  : None
+pyqt5                 : None
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/indexing/test_setitem.py' 'pandas/tests/frame/indexing/test_where.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/indexing' --ignore='pandas/tests/frame/indexing/test_setitem.py' --ignore='pandas/tests/frame/indexing/test_where.py'"
+protected_paths = [
+    "pandas/tests/frame/indexing/test_setitem.py",
+    "pandas/tests/frame/indexing/test_where.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "d5f4d6536dd428e7f25734157a3343f95e0b0197"
+timeout_secs = 900

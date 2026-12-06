@@ -1,0 +1,99 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/327a750b75093d944f69902925e3e3ba711e39d1
+# The issue: https://github.com/pandas-dev/pandas/issues/15490
+# Review: the fix adds 3 test functions (77 test lines changed) for 15 source lines, READ IT: many tests for one issue
+id = "pandas-327a750b"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "ba101c736db7af78248a666387ba2b59754fe8b7"
+instruction = """
+BUG: assignment with .at or .loc modifies dataframe when it fails
+
+#### Code Sample, a copy-pastable example if possible
+
+```
+d = pd.DataFrame()
+try:
+   d.set_value(0, "c", [1,2,4]) 
+except Exception:
+  print "Caught"
+
+print d  # c is now in d 
+
+```
+#### Problem description
+
+The above call set_value (correctly) fails and throw an exception. However, the dataframe has been modified. It has a new 'c' column of type float. Because the operation failed, it probably should have remained unchanged.
+
+#### Expected Output
+
+print d should print an empty dataframe.
+
+#### Output of ``pd.show_versions()``
+
+<details>
+INSTALLED VERSIONS
+------------------
+commit: None
+python: 2.7.6.final.0
+python-bits: 64
+OS: Linux
+OS-release: 4.2.0-41-generic
+machine: x86_64
+processor: x86_64
+byteorder: little
+LC_ALL: None
+LANG: en_US.UTF-8
+LOCALE: None.None
+
+pandas: 0.19.1
+nose: 1.3.1
+pip: 1.5.4
+setuptools: 3.3
+Cython: 0.25.1
+numpy: 1.11.2
+scipy: 0.18.1
+statsmodels: 0.6.1
+xarray: None
+IPython: 4.2.1
+sphinx: None
+patsy: 0.2.1
+dateutil: 2.6.0
+pytz: 2016.7
+blosc: None
+bottleneck: None
+tables: 3.1.1
+numexpr: 2.2.2
+matplotlib: 1.3.1
+openpyxl: 1.7.0
+xlrd: 0.9.2
+xlwt: 0.7.5
+xlsxwriter: None
+lxml: None
+bs4: 4.2.1
+html5lib: 0.999
+httplib2: 0.8
+apiclient: None
+sqlalchemy: 1.0.15
+pymysql: None
+psycopg2: 2.4.5 (dt dec mx pq3 ext)
+jinja2: 2.8
+boto: 2.41.0
+pandas_datareader: None
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing/test_loc.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing' --ignore='pandas/tests/indexing/test_loc.py'"
+protected_paths = [
+    "pandas/tests/indexing/test_loc.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "327a750b75093d944f69902925e3e3ba711e39d1"
+timeout_secs = 900

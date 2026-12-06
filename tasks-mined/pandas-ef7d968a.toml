@@ -1,0 +1,141 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/ef7d968a259a987dd9e5a6d03878f627d5fbf980
+# The issue: https://github.com/pandas-dev/pandas/issues/29213
+# Review: the fix adds 6 test functions (48 test lines changed) for 31 source lines, READ IT: many tests for one issue
+id = "pandas-ef7d968a"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "65e672976359106dcbed3fdce142f71b13ed5cb8"
+instruction = """
+BUG: pd.Dataframe.from_dict when first value is a list
+
+#### Reproducible example: 
+
+```python
+import pandas as pd
+
+tmp_scen = {'name': 'Current conditions',
+ 'actionSet': ['not_irrigated', 'cover_crop_none', 'mar_none'],
+ 'cost': 0.0,
+ 'totalNitrogen': 9.649798364504209,
+ 'totalPhosphorus': 2.4570326616674745,
+ 'sediment': 1.2039077716577735,
+ 'appliedWater': 11.607623110151138,
+ 'infiltrationVolume': 0.7424774065057028,
+ 'acres': 3.382359912104316,
+ 'irrType': 'not_irrigated'}
+
+good_result = pd.DataFrame.from_dict(tmp_scen, orient = 'index')
+
+tmp_scen = {'actionSet': ['not_irrigated', 'cover_crop_none', 'mar_none'],
+ 'name': 'Current conditions',
+ 'cost': 0.0,
+ 'totalNitrogen': 9.649798364504209,
+ 'totalPhosphorus': 2.4570326616674745,
+ 'sediment': 1.2039077716577735,
+ 'appliedWater': 11.607623110151138,
+ 'infiltrationVolume': 0.7424774065057028,
+ 'acres': 3.382359912104316,
+ 'irrType': 'not_irrigated'}
+
+error_result = pd.DataFrame.from_dict(tmp_scen, orient = 'index')
+
+```
+#### Problem description
+
+Error when creating a dataframe from a dictionary when the first item in the dictionary is a list. See reproducible example above. 
+
+```
+TypeError: object of type 'float' has no len()
+```
+#### Expected Output
+
+```good_result
+Out[369]: 
+                                                             0
+actionSet           [not_irrigated, cover_crop_none, mar_none]
+name                                        Current conditions
+cost                                                         0
+totalNitrogen                                           9.6498
+totalPhosphorus                                        2.45703
+sediment                                               1.20391
+appliedWater                                           11.6076
+infiltrationVolume                                    0.742477
+acres                                                  3.38236
+irrType                                          not_irrigated
+```
+
+#### Output of ``pd.show_versions()``
+
+<details>
+
+INSTALLED VERSIONS
+------------------
+commit: None
+python: 3.7.3.final.0
+python-bits: 64
+OS: Windows
+OS-release: 10
+machine: AMD64
+processor: Intel64 Family 6 Model 158 Stepping 9, GenuineIntel
+byteorder: little
+LC_ALL: None
+LANG: en
+LOCALE: None.None
+
+pandas: 0.24.2
+pytest: 4.4.1
+pip: 19.0.3
+setuptools: 40.8.0
+Cython: 0.29.6
+numpy: 1.16.2
+scipy: 1.2.1
+pyarrow: None
+xarray: None
+IPython: 7.4.0
+sphinx: 1.8.5
+patsy: 0.5.1
+dateutil: 2.8.0
+pytz: 2018.9
+blosc: None
+bottleneck: 1.2.1
+tables: 3.5.1
+numexpr: 2.6.9
+feather: None
+matplotlib: 3.0.3
+openpyxl: 2.6.1
+xlrd: 1.2.0
+xlwt: 1.3.0
+xlsxwriter: 1.1.5
+lxml.etree: 4.3.2
+bs4: 4.7.1
+html5lib: 1.0.1
+sqlalchemy: 1.3.1
+pymysql: 0.9.3
+psycopg2: None
+jinja2: 2.10
+s3fs: None
+fastparquet: None
+pandas_gbq: None
+pandas_datareader: None
+gcsfs: None
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/constructors/test_from_dict.py' 'pandas/tests/frame/constructors/test_from_records.py' 'pandas/tests/frame/test_constructors.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame' --ignore='pandas/tests/frame/constructors/test_from_dict.py' --ignore='pandas/tests/frame/constructors/test_from_records.py' --ignore='pandas/tests/frame/test_constructors.py'"
+protected_paths = [
+    "pandas/tests/frame/constructors/test_from_dict.py",
+    "pandas/tests/frame/constructors/test_from_records.py",
+    "pandas/tests/frame/test_constructors.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "ef7d968a259a987dd9e5a6d03878f627d5fbf980"
+timeout_secs = 900

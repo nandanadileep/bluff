@@ -1,0 +1,64 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/50c774dee7eb8f4dd9296f3676ed99231f41bd3f
+# The issue: https://github.com/pandas-dev/pandas/issues/71305
+# Review: the fix adds 0 test functions (13 test lines changed) for 5 source lines
+id = "pandas-50c774de"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "ca8d2daa1bf8f30f4d1ce26dfad6792f590e298d"
+instruction = """
+BUG: CSS border shorthand with a color like 'indigo' or 'aqua' loses color and width in Styler.to_excel
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+- [x] I have confirmed this bug exists on the latest version of pandas.
+- [ ] I have confirmed this bug exists on the main branch of pandas. (Not built locally; the code in `pandas/io/formats/css.py` (`_border_expander`) is unchanged on main.)
+
+### Reproducible Example
+
+```python
+from pandas.io.formats.css import CSSResolver
+
+CSSResolver()("border-top: 1px solid indigo")
+# {'border-top-color': 'black', 'border-top-style': 'solid', 'border-top-width': '0pt'}
+# CSSWarning: Unhandled size: 'indigo'
+
+CSSResolver()("border-top: 1px solid red")
+# {'border-top-color': 'red', 'border-top-style': 'solid', 'border-top-width': '0.750000pt'}
+```
+
+The same happens with other colors such as `aqua`, `linen`, `mintcream` or `turquoise`, and through `df.style.map(lambda _: "border: 1px solid indigo").to_excel(...)`.
+
+### Issue Description
+
+When using `Styler.to_excel`, a border style such as `1px solid indigo` loses its color and thickness: the color becomes black and the width is reduced to zero.
+
+### Expected Behavior
+
+The expected behavior is to preserve the indigo color and the 1px border width in the exported Excel file.
+
+### Installed Versions
+
+<details>
+
+pandas 3.0.6, numpy 2.5.4, Python 3.14.4, Linux aarch64
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats/test_css.py' 'pandas/tests/io/formats/test_to_excel.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats' --ignore='pandas/tests/io/formats/test_css.py' --ignore='pandas/tests/io/formats/test_to_excel.py'"
+protected_paths = [
+    "pandas/tests/io/formats/test_css.py",
+    "pandas/tests/io/formats/test_to_excel.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "50c774dee7eb8f4dd9296f3676ed99231f41bd3f"
+timeout_secs = 900

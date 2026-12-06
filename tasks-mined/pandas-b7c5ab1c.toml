@@ -1,0 +1,49 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/b7c5ab1ce34ffe264204b86cd25090bc42a98cf4
+# The issue: https://github.com/pandas-dev/pandas/issues/72511
+# Review: the fix adds 1 test functions (29 test lines changed) for 4 source lines
+id = "pandas-b7c5ab1c"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "cb0339f3643bc6586999c47963bbda655677ef84"
+instruction = """
+BUG: RangeIndex.intersection ignores sort when both steps are negative
+
+### Reproducible Example
+
+```python
+import pandas as pd
+
+ri1, ri2 = pd.RangeIndex(10, 0, -1), pd.RangeIndex(8, 2, -1)
+list(ri1.intersection(ri2, sort=True))  # [8, 7, 6, 5, 4, 3]  <- not sorted
+list(ri1.union(ri2, sort=True))         # [1, 2, ..., 10]     <- sorted
+list(pd.Index(list(ri1)).intersection(pd.Index(list(ri2)), sort=True))  # [3, 4, 5, 6, 7, 8]
+```
+
+### Issue Description
+
+`RangeIndex._intersection` (`pandas/core/indexes/range.py`) computes the result range arithmetically and, when both operands are `RangeIndex`, returns it without looking at `sort`. It picks the sign of the result's step to match the operands, which is right for `sort=False` but wrong for `sort=None` and `sort=True`. This only shows when both steps are negative. `union`, `difference` and `symmetric_difference` handle `sort` correctly on the same pair.
+
+### Expected Behavior
+
+`intersection(..., sort=None)` and `sort=True` return an ascending result, matching the equivalent `Index`.
+
+This should be a good first issue: reverse the result range when `sort is not False` and the step is negative, and add a test.
+
+AI disclosure: investigated and drafted with Claude Code (`claude opus 5.5`)."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/ranges/test_setops.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/ranges' --ignore='pandas/tests/indexes/ranges/test_setops.py'"
+protected_paths = [
+    "pandas/tests/indexes/ranges/test_setops.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "b7c5ab1ce34ffe264204b86cd25090bc42a98cf4"
+timeout_secs = 900

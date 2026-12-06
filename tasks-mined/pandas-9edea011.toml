@@ -1,0 +1,101 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/9edea0116d91409ee38c8a5c0be2a1c325e01532
+# The issue: https://github.com/pandas-dev/pandas/issues/45968
+# Review: the fix adds 2 test functions (39 test lines changed) for 8 source lines
+id = "pandas-9edea011"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "68dda2544d640d5183124bd26e2ffe4e9bab6823"
+instruction = """
+BUG: quantile works for all-nan Series but not all-nan Pint ExtensionArray
+
+### Pandas version checks
+
+- [X] I have checked that this issue has not already been reported.
+
+- [X] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [ ] I have confirmed this bug exists on the main branch of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+import numpy as np
+import pint_pandas
+print(pd.Series([1,2,3]).quantile())
+# 2.0                                                                                                                                                                                                                                                    
+print(pd.Series([np.nan, np.nan, np.nan]).quantile())
+# nan                                                                                                                                                                                                                                                    
+print(pd.Series([1., np.nan, 3.], dtype='pint[m]').quantile())
+# /Users/michael/Documents/GitHub/pint-pandas/pint_pandas/pint_array.py:658: UnitStrippedWarning: The unit of the quantity is stripped when downcasting to ndarray.                                                                                      
+#   return np.array(qtys, dtype="object", copy=copy)                                                                                                                                                                                                     
+# <Quantity(2.0, 'meter')>                                                                                                                                                                                                                               
+print(pd.Series([np.nan, np.nan, np.nan], dtype='pint[m]').quantile())
+# ValueError: Cannot infer dtype. No dtype specified and empty array
+```
+
+
+### Issue Description
+
+pd.quantile works as expected for pd.Series of floats, whether some, all, or none of the values are np.nan.
+
+pd.quantile does not work as expected when the pd.Series elements are ExtensionArray elements, such as Pint Quantities.  This test case shows it working properly for the case where there's a mixture of np.nan and non-NaN values, but when all values are np.nan it raises a ValueExrror
+
+### Expected Behavior
+
+I expect it would return np.nan as the quantile value for an all-nan input under all circumstances.
+
+### Installed Versions
+
+I just installed Pandas 1.4.1 this morning (using conda-forge).
+
+<details>
+
+No idea why this stopped working:
+
+>>> pd.show_versions()
+Traceback (most recent call last):
+  File "<stdin>", line 1, in <module>
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/pandas/util/_print_versions.py", line 109, in show_versions
+    deps = _get_dependency_info()
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/pandas/util/_print_versions.py", line 88, in _get_dependency_info
+    mod = import_optional_dependency(modname, errors="ignore")
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/pandas/compat/_optional.py", line 126, in import_optional_dependency
+    module = importlib.import_module(name)
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/importlib/__init__.py", line 127, in import_module
+    return _bootstrap._gcd_import(name[level:], package, level)
+  File "<frozen importlib._bootstrap>", line 1030, in _gcd_import
+  File "<frozen importlib._bootstrap>", line 1007, in _find_and_load
+  File "<frozen importlib._bootstrap>", line 986, in _find_and_load_unlocked
+  File "<frozen importlib._bootstrap>", line 680, in _load_unlocked
+  File "<frozen importlib._bootstrap_external>", line 850, in exec_module
+  File "<frozen importlib._bootstrap>", line 228, in _call_with_frames_removed
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/setuptools/__init__.py", line 8, in <module>
+    import _distutils_hack.override  # noqa: F401
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/_distutils_hack/override.py", line 1, in <module>
+    __import__('_distutils_hack').do_override()
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/_distutils_hack/__init__.py", line 71, in do_override
+    ensure_local_distutils()
+  File "/Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/site-packages/_distutils_hack/__init__.py", line 59, in ensure_local_distutils
+    assert '_distutils' in core.__file__, core.__file__
+AssertionError: /Users/michael/opt/miniconda3/envs/spyder-env/lib/python3.9/distutils/core.py
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/extension/decimal/test_decimal.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/extension/decimal' --ignore='pandas/tests/extension/decimal/test_decimal.py'"
+protected_paths = [
+    "pandas/tests/extension/decimal/test_decimal.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "9edea0116d91409ee38c8a5c0be2a1c325e01532"
+timeout_secs = 900

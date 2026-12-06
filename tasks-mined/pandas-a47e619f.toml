@@ -1,0 +1,117 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/a47e619fd19853abbbe9768826509ef2914cc405
+# The issue: https://github.com/pandas-dev/pandas/issues/25833
+# Review: the fix adds 4 test functions (31 test lines changed) for 6 source lines, READ IT: many tests for one issue
+id = "pandas-a47e619f"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "7bea84d26835bb98e828e054ea54df1febde92c0"
+instruction = """
+RecursionError with self referencing column in str(df) on DataFrame
+
+```python
+# Your code here
+b = a = pd.Series(
+    [2, 1, 3],
+    index=[2, 1, 3],
+)
+# display(b)
+a['Hi'] = b
+print(str(a))
+```
+
+This raises
+```python
+RecursionError: maximum recursion depth exceeded in __instancecheck__
+```
+
+It is annoying when this happens in interactive mode.
+
+#### Expected Output
+
+```
+2                                     2
+1                                     1
+3                                     3
+Hi    2    2
+1    1
+3    3
+dtype: int64
+dtype: object
+```
+
+#### Output of ``pd.show_versions()``
+
+<details>
+
+```
+INSTALLED VERSIONS
+------------------
+commit: None
+python: 3.7.2.final.0
+python-bits: 64
+OS: Windows
+OS-release: 10
+machine: AMD64
+processor: Intel64 Family 6 Model 158 Stepping 9, GenuineIntel
+byteorder: little
+LC_ALL: None
+LANG: None
+LOCALE: None.None
+
+pandas: 0.24.1
+pytest: None
+pip: 18.1
+setuptools: 40.6.3
+Cython: 0.29.4
+numpy: 1.16.1
+scipy: 1.2.0
+pyarrow: None
+xarray: None
+IPython: 7.2.0
+sphinx: None
+patsy: 0.5.1
+dateutil: 2.7.5
+pytz: 2018.9
+blosc: None
+bottleneck: None
+tables: None
+numexpr: None
+feather: None
+matplotlib: None
+openpyxl: None
+xlrd: None
+xlwt: None
+xlsxwriter: None
+lxml.etree: None
+bs4: None
+html5lib: None
+sqlalchemy: 1.2.18
+pymysql: None
+psycopg2: None
+jinja2: 2.10
+s3fs: None
+fastparquet: None
+pandas_gbq: None
+pandas_datareader: None
+gcsfs: None
+```
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/test_repr.py' 'pandas/tests/series/test_formats.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame' 'pandas/tests/series' --ignore='pandas/tests/frame/test_repr.py' --ignore='pandas/tests/series/test_formats.py'"
+protected_paths = [
+    "pandas/tests/frame/test_repr.py",
+    "pandas/tests/series/test_formats.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "a47e619fd19853abbbe9768826509ef2914cc405"
+timeout_secs = 900

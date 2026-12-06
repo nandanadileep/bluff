@@ -1,0 +1,173 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/176746ab7693e3e4eb5ee53fbc0ddc47ebe09f00
+# The issue: https://github.com/pandas-dev/pandas/issues/72247
+# Review: the fix adds 2 test functions (19 test lines changed) for 6 source lines
+id = "pandas-176746ab"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "717bcd3eda554a0b2e826889f9e30efbd88f00cd"
+instruction = '''
+CategoricalIndex.__contains__ returns False for the first category
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [ ] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd
+print(pd.__version__)
+index = pd.CategoricalIndex(range(1, 11), ordered=True, name='index')
+print(index)
+print(index.tolist())
+print(1 in index) #First index returns false despite being valid, this is the bug
+print(5 in index)
+print(10 in index)
+print(1 in index.tolist()) #This is the workaround for now
+
+#Second example shows the bug is invariant to the value of the int, it derives from the position
+print(pd.__version__)
+index = pd.CategoricalIndex(range(2, 12), ordered=True, name='index')
+print(index)
+print(index.tolist())
+print(2 in index) #First index returns false despite being valid, this is the bug
+print(6 in index)
+print(11 in index)
+print(2 in index.tolist()) #This is the workaround for now
+```
+
+### Issue Description
+
+Terminal prints: 
+```3.1.1
+CategoricalIndex([1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                 categories=[1, 2, 3, 4, ..., 7, 8, 9, 10], ordered=True,
+                 dtype='category', name='index')
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+False      (This is the bug)
+True
+True
+True
+3.1.1
+CategoricalIndex([2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                 categories=[2, 3, 4, 5, ..., 8, 9, 10, 11], ordered=True,
+                 dtype='category', name='index')
+[2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+False      (This is the bug)
+True
+True
+True
+```
+
+An 'if' statement for the first value being within a CategoricalIndex (when valid) returns False, despite that it should return True. When we convert the CategoricalIndex to a list, the result shows True as it should do, given that 1 (2) is in the first (second) index. But as a CategoricalIndex object this .\_\_contains\_\_ method fails. Thank you for your assistance.
+
+### Expected Behavior
+
+Expected terminal print: 
+```3.1.1
+CategoricalIndex([1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+                 categories=[1, 2, 3, 4, ..., 7, 8, 9, 10], ordered=True,
+                 dtype='category', name='index')
+[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+True
+True
+True
+True
+3.1.1
+CategoricalIndex([2, 3, 4, 5, 6, 7, 8, 9, 10, 11],
+                 categories=[2, 3, 4, 5, ..., 8, 9, 10, 11], ordered=True,
+                 dtype='category', name='index')
+[2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+True
+True
+True
+True
+```
+Expected behaviour is a True result for the first category being in the index, as it is in the list-converted index.
+
+### Installed Versions
+
+<details>
+
+
+INSTALLED VERSIONS
+------------------
+commit                : 3dcc6fbbbebc5e85dd3e83fe49b382ca7735cae1
+python                : 3.13.17
+python-bits           : 64
+OS                    : Darwin
+OS-release            : 27.2.0
+Version               : Darwin Kernel Version 27.2.0: Wed Oct 14 23:46:57 PDT 2026; root:xnu-13432.41.4~25/RELEASE_ARM64_T8103
+machine               : arm64
+processor             : arm
+byteorder             : little
+LC_ALL                : None
+LANG                  : C.UTF-8
+LOCALE                : C.UTF-8
+
+pandas                : 3.1.1
+numpy                 : 2.5.4
+dateutil              : 4.0.0
+pip                   : 26.2.2
+Cython                : None
+sphinx                : None
+IPython               : None
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : None
+bottleneck            : None
+fastparquet           : None
+fsspec                : None
+html5lib              : None
+gcsfs                 : None
+jinja2                : None
+lxml.etree            : None
+matplotlib            : None
+numba                 : 0.68.1
+numexpr               : None
+odfpy                 : None
+openpyxl              : None
+psycopg2              : None
+pymysql               : None
+pyarrow               : 26.0.1
+pyiceberg             : None
+pyreadstat            : None
+pytest                : None
+python-calamine       : None
+pytz                  : None
+pyxlsb                : None
+s3fs                  : None
+scipy                 : 1.18.1
+sqlalchemy            : None
+tables                : None
+tabulate              : None
+xarray                : None
+xlrd                  : None
+xlsxwriter            : None
+zstandard             : None
+qtpy                  : None
+pyqt5                 : None
+
+</details>'''
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/categorical/test_category.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/categorical' --ignore='pandas/tests/indexes/categorical/test_category.py'"
+protected_paths = [
+    "pandas/tests/indexes/categorical/test_category.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "176746ab7693e3e4eb5ee53fbc0ddc47ebe09f00"
+timeout_secs = 900

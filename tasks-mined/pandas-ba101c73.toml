@@ -1,0 +1,41 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/ba101c736db7af78248a666387ba2b59754fe8b7
+# The issue: https://github.com/pandas-dev/pandas/issues/24375
+# Review: the fix adds 1 test functions (22 test lines changed) for 10 source lines
+id = "pandas-ba101c73"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "e2048f16bb6f3d74e43f0b3b80256d9ba7e35a44"
+instruction = """
+MultiIndex.__iter__ on integer level with some missing keys casts to float
+
+Edge case. Maybe not worth fixing.
+
+
+```python
+In [7]: idx = pd.MultiIndex.from_tuples([(1, 'a'), (np.nan, 'b')])
+
+In [8]: list(idx)[0]
+Out[8]: (1.0, 'a')
+
+In [9]: idx[0]
+Out[9]: (1, 'a')
+```
+
+`__iter__` should be equivalent to repeated getitems. This came up in my fix for https://github.com/pandas-dev/pandas/issues/24368. It involves iterating over the values in an Index and looking something up from a dict based on those keys. The float casting was causing KeyErrors."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/multi/test_analytics.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/multi' --ignore='pandas/tests/indexes/multi/test_analytics.py'"
+protected_paths = [
+    "pandas/tests/indexes/multi/test_analytics.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "ba101c736db7af78248a666387ba2b59754fe8b7"
+timeout_secs = 900

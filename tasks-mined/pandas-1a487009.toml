@@ -1,0 +1,39 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/1a487009e0d14b7b1cdbd15e01915319a5e25641
+# The issue: https://github.com/pandas-dev/pandas/issues/55492
+# Review: the fix adds 5 test functions (63 test lines changed) for 11 source lines, READ IT: many tests for one issue
+id = "pandas-1a487009"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "f1cc1a1bc979b83e641facf72ec6526593d61420"
+instruction = """
+API: be stricter in array_equivalent_object
+
+In array_equivalent_object there is a check
+
+```
+if not array_equivalent(x, y):
+```
+
+that I think we should (with deprecation cycle) change to
+
+```
+if not array_equivalent(x, y, strict=True):
+```"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes/test_missing.py' 'pandas/tests/util/test_assert_almost_equal.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes' 'pandas/tests/util' --ignore='pandas/tests/dtypes/test_missing.py' --ignore='pandas/tests/util/test_assert_almost_equal.py'"
+protected_paths = [
+    "pandas/tests/dtypes/test_missing.py",
+    "pandas/tests/util/test_assert_almost_equal.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "1a487009e0d14b7b1cdbd15e01915319a5e25641"
+timeout_secs = 900

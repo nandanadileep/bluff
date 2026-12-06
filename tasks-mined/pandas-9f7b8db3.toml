@@ -1,0 +1,142 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/9f7b8db323da6d51f7104b52b7ba85879a740e0c
+# The issue: https://github.com/pandas-dev/pandas/issues/56203
+# Review: the fix adds 2 test functions (36 test lines changed) for 26 source lines
+id = "pandas-9f7b8db3"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "4fa91ceb4f1d7d44bc14673089f14dd8c7844495"
+instruction = """
+BUG: expanding dataframe row-wise with single-element-list is no-op, but two-element-list copies
+
+### Pandas version checks
+
+- [X] I have checked that this issue has not already been reported.
+
+- [X] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [X] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+df = pd.DataFrame(columns=['x', 'y'])
+df.loc[:, 'x'] = [1]
+print(df)  # empty dataframe
+
+df = pd.DataFrame(columns=['x', 'y'])
+df.loc[:, 'x'] = [1, 2]
+print(df)  # 2-row dataframe
+```
+
+
+### Issue Description
+
+I get the output
+```
+Empty DataFrame
+Columns: [x, y]
+Index: []
+   x    y
+0  1  NaN
+1  2  NaN
+```
+
+### Expected Behavior
+
+probably
+```
+   x    y
+0  1  NaN
+   x    y
+0  1  NaN
+1  2  NaN
+```
+
+### Installed Versions
+
+<details>
+
+INSTALLED VERSIONS
+------------------
+commit                : 1d56672407d44bd825c8905d1663e277b244c056
+python                : 3.10.12.final.0
+python-bits           : 64
+OS                    : Linux
+OS-release            : 5.10.102.1-microsoft-standard-WSL2
+Version               : #1 SMP Wed Mar 2 00:30:59 UTC 2022
+machine               : x86_64
+processor             : x86_64
+byteorder             : little
+LC_ALL                : None
+LANG                  : en_GB.UTF-8
+LOCALE                : en_GB.UTF-8
+
+pandas                : 2.2.0.dev0+612.g1d56672407
+numpy                 : 1.26.2
+pytz                  : 2023.3.post1
+dateutil              : 2.8.2
+setuptools            : 59.6.0
+pip                   : 23.3.1
+Cython                : 3.0.5
+pytest                : 7.4.3
+hypothesis            : 6.89.0
+sphinx                : 6.2.1
+blosc                 : 1.11.1
+feather               : None
+xlsxwriter            : 3.1.9
+lxml.etree            : 4.9.3
+html5lib              : 1.1
+pymysql               : 1.4.6
+psycopg2              : 2.9.9
+jinja2                : 3.1.2
+IPython               : 8.17.2
+pandas_datareader     : None
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : 4.12.2
+bottleneck            : 1.3.7
+dataframe-api-compat  : None
+fastparquet           : 2023.10.1
+fsspec                : 2023.10.0
+gcsfs                 : 2023.10.0
+matplotlib            : 3.8.1
+numba                 : 0.58.1
+numexpr               : 2.8.7
+odfpy                 : None
+openpyxl              : 3.1.2
+pandas_gbq            : None
+pyarrow               : 14.0.1
+pyreadstat            : 1.2.4
+python-calamine       : None
+pyxlsb                : 1.0.10
+s3fs                  : 2023.10.0
+scipy                 : 1.11.3
+sqlalchemy            : 2.0.23
+tables                : 3.9.1
+tabulate              : 0.9.0
+xarray                : 2023.10.1
+xlrd                  : 2.0.1
+zstandard             : 0.22.0
+tzdata                : 2023.3
+qtpy                  : None
+pyqt5                 : None
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing/test_loc.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexing' --ignore='pandas/tests/indexing/test_loc.py'"
+protected_paths = [
+    "pandas/tests/indexing/test_loc.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "9f7b8db323da6d51f7104b52b7ba85879a740e0c"
+timeout_secs = 900

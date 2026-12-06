@@ -1,0 +1,120 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/c094f6ee81601cba361148c973cb9c7a710ee5b1
+# The issue: https://github.com/pandas-dev/pandas/issues/72035
+# Review: the fix adds 0 test functions (2 test lines changed) for 4 source lines
+id = "pandas-c094f6ee"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "ac0899d0240d974ca2f859474688bbc7e76ce1bf"
+instruction = """
+BUG: describe_option shows "use `` instead" for deprecated options without a replacement
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+- [x] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+### Reproducible Example
+
+```python
+import pandas as pd
+pd.describe_option("mode.copy_on_write")
+```
+
+### Issue Description
+
+The description ends with:
+
+```
+(Deprecated, use `` instead.)
+```
+
+None of the deprecated options has a replacement key, so all five of them (`future.no_silent_downcasting`, `future.infer_string`, `mode.copy_on_write`, `mode.chained_assignment`, `io.hdf.dropna_table`) show an empty replacement name. The same text appears in the "Available options" list of the user guide, which runs `pd.describe_option()`.
+
+`_build_option_description` in `pandas/_config/config.py` always appends ", use `{rkey}` instead.", with an empty string when `rkey` is None. The deprecation warning path already handles a missing `rkey`.
+
+### Expected Behavior
+
+`(Deprecated)` when there is no replacement, and `(Deprecated, use `new.key` instead.)` only when there is one.
+
+### Installed Versions
+
+<details>
+
+```
+INSTALLED VERSIONS
+------------------
+commit                : 3dcc6fbbbebc5e85dd3e83fe49b382ca7735cae1
+python                : 3.14.2
+python-bits           : 64
+OS                    : Windows
+OS-release            : 11
+Version               : 10.0.26200
+machine               : AMD64
+processor             : AMD64 Family 25 Model 117 Stepping 2, AuthenticAMD
+byteorder             : little
+LC_ALL                : None
+LANG                  : None
+LOCALE                : English_India.1252
+pandas                : 3.1.1
+numpy                 : 2.5.4
+dateutil              : 4.0.0
+pip                   : 25.3
+Cython                : None
+sphinx                : None
+IPython               : None
+adbc-driver-postgresql: None
+adbc-driver-sqlite    : None
+bs4                   : None
+bottleneck            : None
+fastparquet           : None
+fsspec                : None
+html5lib              : None
+gcsfs                 : None
+jinja2                : None
+lxml.etree            : None
+matplotlib            : None
+numba                 : None
+numexpr               : None
+odfpy                 : None
+openpyxl              : None
+psycopg2              : None
+pymysql               : None
+pyarrow               : None
+pyiceberg             : None
+pyreadstat            : None
+pytest                : None
+python-calamine       : None
+pytz                  : None
+pyxlsb                : None
+s3fs                  : None
+scipy                 : None
+sqlalchemy            : None
+tables                : None
+tabulate              : None
+xarray                : None
+xlrd                  : None
+xlsxwriter            : None
+zstandard             : None
+qtpy                  : None
+pyqt5                 : None
+```
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/config/test_config.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/config' --ignore='pandas/tests/config/test_config.py'"
+protected_paths = [
+    "pandas/tests/config/test_config.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "c094f6ee81601cba361148c973cb9c7a710ee5b1"
+timeout_secs = 900

@@ -1,0 +1,50 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/cce72e58277ce5f4a4215a66e711578adac69c7d
+# The issue: https://github.com/pandas-dev/pandas/issues/72510
+# Review: the fix adds 1 test functions (13 test lines changed) for 7 source lines
+id = "pandas-cce72e58"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "10b6d953cad36b5238a1561ee75c6d4e48cbc910"
+instruction = """
+BUG: bool(DataFrame) error message suggests a.item(), which DataFrame lacks
+
+### Reproducible Example
+
+```python
+import pandas as pd
+
+df = pd.DataFrame({"a": [True]})
+bool(df)
+# ValueError: The truth value of a DataFrame is ambiguous. Use a.empty, a.item(), a.any() or a.all(). ...
+df.item()
+# AttributeError: 'DataFrame' object has no attribute 'item'
+```
+
+### Issue Description
+
+`NDFrame.__bool__` (`pandas/core/generic.py`) uses the same message for Series and DataFrame. `item` is only defined on Series/Index, so for a DataFrame one of the suggestions doesn't exist. `df.any()` and `df.all()` also return a Series, so `bool()` on them raises again.
+
+### Expected Behavior
+
+Every method the message suggests works for the object at hand. For a DataFrame, that means dropping `a.item()` and suggesting `a.any(axis=None)` / `a.all(axis=None)`.
+
+This should be a good first issue: make the message depend on the type, and update the tests that match on it.
+
+AI disclosure: investigated and drafted with Claude Code (`claude opus 5.5`)."""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/generic/test_generic.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/generic' --ignore='pandas/tests/generic/test_generic.py'"
+protected_paths = [
+    "pandas/tests/generic/test_generic.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "cce72e58277ce5f4a4215a66e711578adac69c7d"
+timeout_secs = 900

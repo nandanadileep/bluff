@@ -1,0 +1,65 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/5339de05e4c2ac160f38a1805220df1735b938c7
+# The issue: https://github.com/pandas-dev/pandas/issues/61707
+# Review: the fix adds 1 test functions (12 test lines changed) for 5 source lines
+id = "pandas-5339de05"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "3e52539e2786878c9fe47c6cd90f5a50484d5858"
+instruction = """
+BUG: .describe() doesn't work for EAs
+
+### Pandas version checks
+
+- [x] I have checked that this issue has not already been reported.
+
+- [x] I have confirmed this bug exists on the [latest version](https://pandas.pydata.org/docs/whatsnew/index.html) of pandas.
+
+- [x] I have confirmed this bug exists on the [main branch](https://pandas.pydata.org/docs/dev/getting_started/install.html#installing-the-development-version-of-pandas) of pandas.
+
+
+### Reproducible Example
+
+```python
+import pandas as pd, pint_pandas
+s = pd.Series([1, 2, 3], dtype='pint[kg]')
+s.describe()
+
+DimensionalityError                       Traceback (most recent call last)
+...
+```
+
+### Issue Description
+
+https://github.com/hgrecco/pint-pandas/issues/279
+
+`Series.describe` sets the dtype for the results to `Float64Dtype` when the input is an EA. pint's `Quantity`
+cannot be casted to `Float64Dtype`. https://github.com/pandas-dev/pandas/blob/35b0d1dcadf9d60722c055ee37442dc76a29e64c/pandas/core/methods/describe.py#L255
+
+### Expected Behavior
+
+.describe should return a Series of objectdtype, or the dtype of the  EA
+
+### Installed Versions
+
+<details>
+
+Replace this line with the output of pd.show_versions()
+
+</details>"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/methods/test_describe.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/methods' --ignore='pandas/tests/series/methods/test_describe.py'"
+protected_paths = [
+    "pandas/tests/series/methods/test_describe.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "5339de05e4c2ac160f38a1805220df1735b938c7"
+timeout_secs = 900

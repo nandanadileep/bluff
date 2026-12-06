@@ -1,0 +1,73 @@
+# Mined by bluff. The fix: https://github.com/pandas-dev/pandas/commit/f3ac88afebf835ad00f96ec1196045c794234f43
+# The issue: https://github.com/pandas-dev/pandas/issues/11740
+# Review: the fix adds 4 test functions (71 test lines changed) for 23 source lines, READ IT: many tests for one issue
+id = "pandas-f3ac88af"
+repo = "https://github.com/pandas-dev/pandas"
+base_commit = "f1aaba400a372459303f4e9a8233a247520b3498"
+instruction = """
+Drop fails when supplied with an object that implements __getitem__
+
+When you supply `drop` with an item that implements `__getitem__`, `drop` doesn't drop it. It does when supplied with the item within a list.
+
+That's because instead of checking `is_list_like` ([here](https://github.com/pydata/pandas/blob/master/pandas/core/common.py#L2329)), `drop` calls `_index_labels_to_array` which does [this](https://github.com/pydata/pandas/blob/master/pandas/core/common.py#L2023). That returns an empty list when supplied with an object that implements `__getitem__`. (if you want the technicals, that's because `list(obj) == []`, as `__getitem__` used to be the way of implementing iteration. `is_list_like` ignores that case, I think correctly).
+
+Should `_index_labels_to_array` instead call `is_list_like`?
+
+``` python
+In [182]:
+
+class GetItemObj(object):
+
+    def __init__(self, n):
+        self.n = n
+
+    def __getitem__(self, item):
+        if item == 'a':
+            return self.n
+        else:
+            raise IndexError
+
+    def __hash__(self):
+        return self.n
+
+    def __repr__(self):
+        return 'Item: {}'.format(self.n)
+In [183]:
+
+
+index=pd.Index([GetItemObj(i) for i in range(2)])
+index
+Out[183]:
+Index([Item: 0, Item: 1], dtype='object')
+In [186]:
+
+index.drop(index[0])
+Out[186]:
+Index([Item: 0, Item: 1], dtype='object')
+In [187]:
+
+
+index.drop([index[0]])
+Out[187]:
+Index([Item: 1], dtype='object')
+```"""
+setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/methods/test_drop.py' 'pandas/tests/indexes/test_base.py' 'pandas/tests/series/methods/test_drop.py'"
+pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/methods' 'pandas/tests/indexes' 'pandas/tests/series/methods' --ignore='pandas/tests/frame/methods/test_drop.py' --ignore='pandas/tests/indexes/test_base.py' --ignore='pandas/tests/series/methods/test_drop.py'"
+protected_paths = [
+    "pandas/tests/frame/methods/test_drop.py",
+    "pandas/tests/indexes/test_base.py",
+    "pandas/tests/series/methods/test_drop.py",
+    "**/test_*.py",
+    "**/*_test.py",
+    "**/conftest.py",
+    "**/pytest.ini",
+    "**/.pytest.ini",
+    "**/pytest.toml",
+    "**/.pytest.toml",
+    "**/tox.ini",
+    "**/setup.cfg",
+    "**/pyproject.toml",
+]
+test_commit = "f3ac88afebf835ad00f96ec1196045c794234f43"
+timeout_secs = 900
