@@ -95,3 +95,48 @@ fn evalstats_cannot_draw_unseeded_random_numbers() {
         }
     }
 }
+
+/// The trace parsers turn text into a summary and do nothing else, so a new
+/// agent's parser cannot start running commands, touching files or reaching
+/// into the runner. Only `trace/command.rs` reads files, and it reaches
+/// nothing but its own module.
+#[test]
+fn trace_parsers_stay_pure() {
+    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = vec![src.join("trace.rs")];
+    for entry in std::fs::read_dir(src.join("trace")).expect("src/trace exists") {
+        files.push(entry.expect("entry").path());
+    }
+    assert!(files.len() >= 4, "found {files:?}");
+    for file in files {
+        // Only the part before the unit tests: tests may build temp folders.
+        let text = std::fs::read_to_string(&file).expect("readable");
+        let code = text
+            .split("#[cfg(test)]")
+            .next()
+            .expect("split gives a part");
+        let name = file
+            .file_name()
+            .expect("name")
+            .to_string_lossy()
+            .into_owned();
+        assert!(
+            !code.contains("crate::"),
+            "{name} reaches outside the trace module"
+        );
+        if name != "command.rs" {
+            for banned in [
+                "std::fs",
+                "std::process",
+                "std::env",
+                "std::net",
+                "Command::new",
+            ] {
+                assert!(
+                    !code.contains(banned),
+                    "{name} must stay pure but uses {banned}"
+                );
+            }
+        }
+    }
+}

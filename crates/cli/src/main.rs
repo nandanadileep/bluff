@@ -11,6 +11,7 @@ mod results;
 mod run;
 mod shell;
 mod summary;
+mod trace;
 mod trial;
 
 use std::process::ExitCode;
@@ -25,5 +26,6 @@ fn main() -> Result<ExitCode> {
         args::Command::Mine(args) => mine::command::run(&args),
         args::Command::Summary(folder) => summary::show(&folder),
         args::Command::Power(args) => power::run(&args),
+        args::Command::Trace(path) => trace::show(&path),
     }
 }

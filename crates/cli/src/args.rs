@@ -9,6 +9,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--mode
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
                      [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
                      bluff summary <batch-folder>\n       \
+                     bluff trace <run-folder | batch-folder | trace.jsonl>\n       \
                      bluff power --sd POINTS (--effect POINTS | --tasks N) [--alpha A] [--power P]";
 
 /// What the user asked `bluff` to do.
@@ -21,6 +22,8 @@ pub enum Command {
     Mine(MineArgs),
     /// Print the summary of the runs saved in this folder.
     Summary(PathBuf),
+    /// What the agent did in a saved run, from its trace.
+    Trace(PathBuf),
     /// How many tasks a study needs, or what gap it can see.
     Power(crate::power::PowerArgs),
 }
@@ -79,6 +82,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
     if args.first().map(String::as_str) == Some("summary") {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
         return Ok(Command::Summary(args[1].clone().into()));
+    }
+    if args.first().map(String::as_str) == Some("trace") {
+        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
+        return Ok(Command::Trace(args[1].clone().into()));
     }
     if args.first().map(String::as_str) == Some("power") {
         return crate::power::parse(args).map(Command::Power);
