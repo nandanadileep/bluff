@@ -158,8 +158,8 @@ fn crate_modules(code: &str) -> Vec<String> {
 fn assert_feature_is_isolated(module: &str, may_use: &[&str]) {
     for (name, code) in module_code(module) {
         for used in crate_modules(&code) {
-            let allowed =
-                may_use.contains(&used.as_str()) || (name == "command.rs" && used == "load");
+            let allowed = may_use.contains(&used.as_str())
+                || (name == "command.rs" && ["load", "runs"].contains(&used.as_str()));
             assert!(allowed, "{module}/{name} reaches into crate::{used}");
         }
         if name != "command.rs" {
@@ -193,4 +193,12 @@ fn trace_parsers_stay_pure() {
 fn retrieval_measures_from_the_trace_summary_only() {
     assert!(module_code("retrieval").len() >= 2);
     assert_feature_is_isolated("retrieval", &["trace"]);
+}
+
+/// Sorting a failed run into a reason uses the trace summary and the retrieval
+/// measure, and nothing else.
+#[test]
+fn failure_reasons_come_from_the_summary_and_the_measure_only() {
+    assert!(module_code("failure").len() >= 2);
+    assert_feature_is_isolated("failure", &["trace", "retrieval"]);
 }

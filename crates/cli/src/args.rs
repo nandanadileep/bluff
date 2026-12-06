@@ -11,6 +11,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--mode
                      bluff summary <batch-folder>\n       \
                      bluff trace <run-folder | batch-folder | trace.jsonl>\n       \
                      bluff retrieval <task.toml> <run-folder | batch-folder>\n       \
+                     bluff why <task.toml> <run-folder | batch-folder>\n       \
                      bluff power --sd POINTS (--effect POINTS | --tasks N) [--alpha A] [--power P]";
 
 /// What the user asked `bluff` to do.
@@ -27,6 +28,11 @@ pub enum Command {
     Trace(PathBuf),
     /// Whether the saved runs of a task found the files the real fix changed.
     Retrieval {
+        task: PathBuf,
+        runs: PathBuf,
+    },
+    /// The reason each saved run of a task failed.
+    Why {
         task: PathBuf,
         runs: PathBuf,
     },
@@ -99,6 +105,16 @@ pub fn parse(args: &[String]) -> Result<Command> {
             "{USAGE}"
         );
         return Ok(Command::Retrieval {
+            task: args[1].clone().into(),
+            runs: args[2].clone().into(),
+        });
+    }
+    if args.first().map(String::as_str) == Some("why") {
+        ensure!(
+            args.len() == 3 && args[1..].iter().all(|word| !word.starts_with("--")),
+            "{USAGE}"
+        );
+        return Ok(Command::Why {
             task: args[1].clone().into(),
             runs: args[2].clone().into(),
         });

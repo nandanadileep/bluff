@@ -4,12 +4,14 @@ mod awake;
 mod batch;
 mod changes;
 mod checkout;
+mod failure;
 mod load;
 mod mine;
 mod power;
 mod results;
 mod retrieval;
 mod run;
+mod runs;
 mod shell;
 mod summary;
 mod trace;
@@ -29,5 +31,6 @@ fn main() -> Result<ExitCode> {
         args::Command::Power(args) => power::run(&args),
         args::Command::Trace(path) => trace::show(&path),
         args::Command::Retrieval { task, runs } => retrieval::show(&task, &runs),
+        args::Command::Why { task, runs } => failure::show(&task, &runs),
     }
 }

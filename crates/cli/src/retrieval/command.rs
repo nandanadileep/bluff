@@ -4,11 +4,10 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::{Context, Result, bail};
-use bluff_core::{Outcome, TestGroup, TrialResult};
+use anyhow::{Result, bail};
 
 use super::{Retrieval, measure};
-use crate::{load, trace};
+use crate::{load, runs};
 
 pub fn show(task: &Path, runs: &Path) -> Result<ExitCode> {
     let task = load::tasks(task, false)?.remove(0);
@@ -20,51 +19,18 @@ pub fn show(task: &Path, runs: &Path) -> Result<ExitCode> {
         );
     }
     let mut measured = Vec::new();
-    for (name, trace_path) in trace::find(runs)? {
-        let folder = trace_path.parent().context("a trace has a folder")?;
-        let text = std::fs::read_to_string(&trace_path)
-            .with_context(|| format!("could not read {}", trace_path.display()))?;
-        let summary = trace::summarize(&text)
-            .with_context(|| format!("{} is not a known trace format", trace_path.display()))?;
-        let patch = saved_patch(folder);
-        let passed = passed(folder);
-        let found = measure(&task.fix_files, &summary, patch.as_deref());
-        println!("{}", one_line(&name, passed, &found));
+    for run in runs::load(runs)? {
+        let found = measure(&task.fix_files, &run.trace, run.patch.as_deref());
+        println!("{}", one_line(&run.name, run.passed(), &found));
         for file in &found.missed {
             println!("  missed {file}");
         }
-        measured.push((passed, found));
+        measured.push((run.passed(), found));
     }
     if let [_, _, ..] = measured.as_slice() {
         println!("{}", totals(&measured));
     }
     Ok(ExitCode::SUCCESS)
-}
-
-/// The agent's kept changes. A graded run always saves its test output, so a
-/// run with that file but no patch kept nothing. A run with neither was saved
-/// before bluff kept evidence, and its patch is unknown.
-fn saved_patch(folder: &Path) -> Option<String> {
-    match std::fs::read_to_string(folder.join("patch.diff")) {
-        Ok(patch) => Some(patch),
-        Err(_) if folder.join("grade.log").is_file() => Some(String::new()),
-        Err(_) => None,
-    }
-}
-
-/// How a run was graded, if its `result.json` is next to the trace. An infra
-/// error says nothing about the agent, so it counts as not known.
-fn passed(folder: &Path) -> Option<bool> {
-    let text = std::fs::read_to_string(folder.join("result.json")).ok()?;
-    match TrialResult::from_json(&text).ok()?.outcome {
-        Outcome::Pass => Some(true),
-        Outcome::InfraError { .. } => None,
-        Outcome::Fail {
-            group: TestGroup::FailToPass | TestGroup::PassToPass,
-        }
-        | Outcome::Timeout
-        | Outcome::AgentCrash { .. } => Some(false),
-    }
 }
 
 fn one_line(name: &str, passed: Option<bool>, found: &Retrieval) -> String {
@@ -124,21 +90,6 @@ mod tests {
             other_edits: names(other, "o"),
             from_patch: true,
         }
-    }
-
-    #[test]
-    fn a_missing_patch_is_empty_only_when_the_run_kept_its_evidence() {
-        let folder = tempfile::TempDir::new().unwrap();
-        // Saved before bluff kept evidence: neither file, so unknown.
-        assert_eq!(saved_patch(folder.path()), None);
-        // A graded run that changed nothing has the test output but no patch.
-        std::fs::write(folder.path().join("grade.log"), "1 passed\n").unwrap();
-        assert_eq!(saved_patch(folder.path()), Some(String::new()));
-        std::fs::write(folder.path().join("patch.diff"), "diff --git a/x b/x\n").unwrap();
-        assert_eq!(
-            saved_patch(folder.path()).as_deref(),
-            Some("diff --git a/x b/x\n")
-        );
     }
 
     #[test]
