@@ -45,4 +45,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "ca8d2daa1bf8f30f4d1ce26dfad6792f590e298d"
+fix_files = [
+    "pandas/core/groupby/ops.py",
+]
 timeout_secs = 900

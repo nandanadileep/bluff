@@ -123,4 +123,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "0b99851b0d29ec23b70c9b6b04abfed08a2cd882"
+fix_files = [
+    "pandas/core/strings/object_array.py",
+]
 timeout_secs = 900

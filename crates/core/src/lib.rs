@@ -140,6 +140,12 @@ pub struct Task {
     /// tests are. The agent never sees them. Nothing else of that commit is fetched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test_commit: Option<String>,
+    /// The source files the real fix changed, for measuring whether the agent
+    /// found the right place to work. Only the analysis reads it: it does not
+    /// change what the agent is given or how a run is graded, so it is not part
+    /// of the fingerprint, and adding it to a task keeps its saved runs usable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fix_files: Vec<String>,
     pub timeout_secs: u64,
 }
 
@@ -158,6 +164,7 @@ impl Task {
             pass_to_pass,
             protected_paths,
             test_commit,
+            fix_files: _, // only read by the analysis, see the field
             timeout_secs,
         } = self;
         // As JSON, so that no two different tasks produce the same text.
@@ -326,6 +333,7 @@ mod tests {
             pass_to_pass: "pass".into(),
             protected_paths: vec!["test.py".into()],
             test_commit: None,
+            fix_files: Vec::new(),
             timeout_secs: 300,
         }
     }
@@ -431,6 +439,8 @@ mod tests {
         let mut moved = task();
         moved.id = "other".into();
         moved.repo = "elsewhere".into();
+        // Neither does the list of files the fix changed: it only feeds the analysis.
+        moved.fix_files = vec!["pkg/a.py".into()];
         assert_eq!(moved.fingerprint(), original);
     }
 

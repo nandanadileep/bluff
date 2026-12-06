@@ -61,4 +61,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "50c774dee7eb8f4dd9296f3676ed99231f41bd3f"
+fix_files = [
+    "pandas/io/formats/css.py",
+]
 timeout_secs = 900

@@ -8,6 +8,7 @@ use anyhow::{Context, Result};
 use bluff_core::{Task, check_id};
 
 use super::verify::Verified;
+use super::{Kind, kind};
 
 /// How long the agent gets for one run of a mined task.
 const TIMEOUT_SECS: u64 = 900;
@@ -80,6 +81,12 @@ fn task_for(name: &str, url: &str, setup: &str, verified: &Verified) -> Task {
         pass_to_pass: verified.checked.pass_to_pass.clone(),
         protected_paths: protected_paths(verified),
         test_commit: Some(commit.sha.clone()),
+        fix_files: commit
+            .files
+            .iter()
+            .filter(|file| kind(&file.path) == Kind::Source)
+            .map(|file| file.path.clone())
+            .collect(),
         timeout_secs: TIMEOUT_SECS,
     }
 }
@@ -185,6 +192,8 @@ mod tests {
             "avg crashes\n\nwith \"quotes\"\nand lines"
         );
         assert_eq!(back.test_commit, Some("a".repeat(40)));
+        // Source files only: not the test, not the settings file.
+        assert_eq!(back.fix_files, ["pkg/a.py"]);
         // The id passes the same check as any task file, and tells fixes apart.
         check_id(&back.id, "task").unwrap();
         assert_eq!(back.id, "my-repo-aaaaaaaa");

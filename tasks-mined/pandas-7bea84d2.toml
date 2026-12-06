@@ -46,4 +46,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "7bea84d26835bb98e828e054ea54df1febde92c0"
+fix_files = [
+    "pandas/core/window/ewm.py",
+    "pandas/core/window/numba_.py",
+]
 timeout_secs = 900

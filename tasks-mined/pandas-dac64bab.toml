@@ -120,4 +120,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "dac64babb655672d59fcbf4193beb500f50f38b3"
+fix_files = [
+    "pandas/core/apply.py",
+    "pandas/core/frame.py",
+]
 timeout_secs = 900

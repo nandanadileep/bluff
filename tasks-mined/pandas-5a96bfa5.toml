@@ -114,4 +114,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "5a96bfa5f03224fb5dd0d895e5eb5f1beda23cf7"
+fix_files = [
+    "pandas/core/indexes/frozen.py",
+    "pandas/io/formats/printing.py",
+]
 timeout_secs = 900

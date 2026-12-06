@@ -117,4 +117,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "fda69e407ee1aae34997938f91984677b1539407"
+fix_files = [
+    "pandas/core/reshape/tile.py",
+]
 timeout_secs = 900

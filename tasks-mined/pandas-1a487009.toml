@@ -36,4 +36,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "1a487009e0d14b7b1cdbd15e01915319a5e25641"
+fix_files = [
+    "pandas/core/dtypes/missing.py",
+]
 timeout_secs = 900

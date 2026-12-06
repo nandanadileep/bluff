@@ -152,4 +152,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "0b07bb9af63c6bb2bee34d28cebcb15eb879b3be"
+fix_files = [
+    "pandas/core/array_algos/quantile.py",
+    "pandas/core/arrays/arrow/array.py",
+]
 timeout_secs = 900

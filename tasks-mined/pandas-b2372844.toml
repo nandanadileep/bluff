@@ -97,4 +97,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "b2372844b83449d0223db9437efc8f8affecb645"
+fix_files = [
+    "pandas/_testing/asserters.py",
+    "pandas/core/dtypes/missing.py",
+]
 timeout_secs = 900

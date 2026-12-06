@@ -134,4 +134,8 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "6da4f02c59f8650d77728173961a89d54baae12b"
+fix_files = [
+    "pandas/core/algorithms.py",
+    "pandas/core/groupby/generic.py",
+]
 timeout_secs = 900

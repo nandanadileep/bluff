@@ -153,4 +153,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "b67a0ee6193a1b2eed8916871a7a30bcd48ca4fb"
+fix_files = [
+    "pandas/core/nanops.py",
+]
 timeout_secs = 900

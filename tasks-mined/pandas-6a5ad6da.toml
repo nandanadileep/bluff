@@ -86,4 +86,7 @@ protected_paths = [
     "**/pyproject.toml",
 ]
 test_commit = "6a5ad6da25e7e16bc928db2102b9c5a2bae21275"
+fix_files = [
+    "pandas/core/indexes/base.py",
+]
 timeout_secs = 900

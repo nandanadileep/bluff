@@ -131,6 +131,7 @@ mod tests {
             pass_to_pass: "sh check_works.sh".into(),
             protected_paths: vec!["**/check_*.sh".into(), "**/hook".into()],
             test_commit: None,
+            fix_files: Vec::new(),
             timeout_secs: 5,
         };
         (repo, task)
