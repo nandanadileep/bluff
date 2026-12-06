@@ -3,6 +3,9 @@ name = "bluff-core"
 version = "0.1.0"
 edition = "2024"
 
+[lints]
+workspace = true
+
 [dependencies]
 anyhow = "1.0.105"
 serde = { version = "1.0.229", features = ["derive"] }

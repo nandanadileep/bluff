@@ -2,6 +2,17 @@
 resolver = "3"
 members = ["crates/*"]
 
+# One set of rules for every crate; each crate opts in with `[lints] workspace = true`.
+# `clippy.toml` holds the banned functions. Test code may unwrap (see there).
+[workspace.lints.clippy]
+# A panic in the middle of a long billed run loses the run, so every failure is a `Result`.
+unwrap_used = "deny"
+expect_used = "deny"
+# Unfinished or debugging code must not reach main.
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+
 # The statistics tests make millions of random draws, which are slow unoptimized.
 [profile.dev.package.evalstats]
 opt-level = 3

@@ -11,6 +11,9 @@
 //! of that distribution, a / (a + b), which is what a suite of tasks is a sample
 //! of. A 95% interval should contain it in about 95% of replications.
 
+// A one-off experiment that may panic on bad input; it is not part of the library.
+#![allow(clippy::expect_used)]
+
 use evalstats::{TaskBootstrap, task_bootstrap};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;

@@ -1,0 +1,97 @@
+//! The dependency rules that keep the crates separable. They read the real
+//! manifests through `cargo metadata`, so breaking one fails `cargo test`.
+//!
+//! Adding a dependency to `core` or `evalstats` is an architecture change:
+//! edit the allowed list below in the same commit, so a reviewer sees it.
+
+// This file is all test code; a panic here is the failure message.
+#![allow(clippy::expect_used)]
+
+use std::process::Command;
+
+use serde_json::Value;
+
+/// The normal (non-dev) dependencies a crate may have.
+const ALLOWED: &[(&str, &[&str])] = &[
+    // The data types and hashing every other crate shares.
+    ("bluff-core", &["anyhow", "serde", "serde_json", "sha2"]),
+    // Pure statistics: numbers in, numbers out. Nothing from the workspace,
+    // nothing that reads files, runs commands or reads the clock.
+    ("evalstats", &["rand", "rand_chacha", "statrs"]),
+];
+
+fn packages() -> Vec<Value> {
+    let output = Command::new(env!("CARGO"))
+        .args(["metadata", "--format-version", "1", "--no-deps"])
+        .output()
+        .expect("cargo runs");
+    assert!(output.status.success(), "cargo metadata failed");
+    let metadata: Value = serde_json::from_slice(&output.stdout).expect("metadata is json");
+    metadata["packages"].as_array().expect("packages").clone()
+}
+
+fn normal_dependencies(package: &Value) -> Vec<String> {
+    let mut names: Vec<String> = package["dependencies"]
+        .as_array()
+        .expect("dependencies")
+        .iter()
+        .filter(|dependency| dependency["kind"].is_null())
+        .map(|dependency| dependency["name"].as_str().expect("name").to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn library_crates_depend_only_on_what_is_allowed() {
+    let packages = packages();
+    for (crate_name, allowed) in ALLOWED {
+        let package = packages
+            .iter()
+            .find(|package| package["name"] == *crate_name)
+            .unwrap_or_else(|| panic!("no crate named {crate_name}"));
+        let mut allowed: Vec<String> = allowed.iter().map(|name| name.to_string()).collect();
+        allowed.sort();
+        assert_eq!(
+            normal_dependencies(package),
+            allowed,
+            "{crate_name} dependencies changed; if that is intended, update ALLOWED in crates/cli/tests/architecture.rs"
+        );
+    }
+}
+
+#[test]
+fn every_crate_uses_the_workspace_lints() {
+    for package in packages() {
+        let manifest = std::fs::read_to_string(package["manifest_path"].as_str().expect("path"))
+            .expect("manifest is readable");
+        let table: toml::Table = manifest.parse().expect("manifest is toml");
+        assert_eq!(
+            table["lints"]["workspace"].as_bool(),
+            Some(true),
+            "{} must set `[lints] workspace = true`",
+            package["name"]
+        );
+    }
+}
+
+#[test]
+fn evalstats_cannot_draw_unseeded_random_numbers() {
+    let packages = packages();
+    let evalstats = packages
+        .iter()
+        .find(|package| package["name"] == "evalstats")
+        .expect("evalstats is in the workspace");
+    for dependency in evalstats["dependencies"].as_array().expect("dependencies") {
+        if dependency["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("rand"))
+        {
+            assert_eq!(
+                dependency["uses_default_features"], false,
+                "{} must keep default-features = false: its defaults add OS and thread generators",
+                dependency["name"]
+            );
+        }
+    }
+}

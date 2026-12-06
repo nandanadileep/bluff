@@ -1,3 +1,6 @@
+// A library returns values; only the cli prints.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 use std::path::PathBuf;
 
 use anyhow::{Context, Result, ensure};

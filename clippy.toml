@@ -1,0 +1,10 @@
+# Test code may unwrap: a panic there is the failure report.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
+# Exit codes go through `ExitCode` from `main`, so cleanup (keep-awake, child
+# processes) still runs. Unseeded randomness cannot be called at all: `rand` is
+# built without default features, which crates/cli/tests/architecture.rs checks.
+disallowed-methods = [
+    { path = "std::process::exit", reason = "return an ExitCode from main instead" },
+]

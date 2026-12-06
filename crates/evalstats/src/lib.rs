@@ -1,5 +1,8 @@
 //! Statistics for repeated agent runs: numbers in, statistics out.
 
+// A library returns values; only the cli prints.
+#![deny(clippy::print_stdout, clippy::print_stderr)]
+
 mod power;
 pub use power::{detectable_effect, paired_power, pilot_sd, tasks_needed};
 

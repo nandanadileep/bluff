@@ -3,6 +3,9 @@ name = "evalstats"
 version = "0.1.0"
 edition = "2024"
 
+[lints]
+workspace = true
+
 [dependencies]
 # No default features: nothing here should draw unseeded random numbers.
 rand = { version = "0.10.4", default-features = false }
