@@ -96,34 +96,72 @@ fn evalstats_cannot_draw_unseeded_random_numbers() {
     }
 }
 
-/// The trace parsers turn text into a summary and do nothing else, so a new
-/// agent's parser cannot start running commands, touching files or reaching
-/// into the runner. Only `trace/command.rs` reads files, and it reaches
-/// nothing but its own module.
-#[test]
-fn trace_parsers_stay_pure() {
+/// The source files of one feature module (`<name>.rs` and `<name>/*.rs`),
+/// each with the part before its unit tests.
+fn module_code(name: &str) -> Vec<(String, String)> {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut files = vec![src.join("trace.rs")];
-    for entry in std::fs::read_dir(src.join("trace")).expect("src/trace exists") {
+    let mut files = vec![src.join(format!("{name}.rs"))];
+    for entry in std::fs::read_dir(src.join(name)).expect("the module folder exists") {
         files.push(entry.expect("entry").path());
     }
-    assert!(files.len() >= 4, "found {files:?}");
-    for file in files {
-        // Only the part before the unit tests: tests may build temp folders.
-        let text = std::fs::read_to_string(&file).expect("readable");
-        let code = text
-            .split("#[cfg(test)]")
-            .next()
-            .expect("split gives a part");
-        let name = file
-            .file_name()
-            .expect("name")
-            .to_string_lossy()
-            .into_owned();
-        assert!(
-            !code.contains("crate::"),
-            "{name} reaches outside the trace module"
-        );
+    files
+        .into_iter()
+        .map(|file| {
+            let text = std::fs::read_to_string(&file).expect("readable");
+            // Unit tests may build temporary folders and use anything.
+            let code = text
+                .split("#[cfg(test)]")
+                .next()
+                .expect("a part")
+                .to_string();
+            let name = file
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
+            (name, code)
+        })
+        .collect()
+}
+
+/// The modules of this crate that `code` names, as in `crate::trace::Format`
+/// or `crate::{load, trace}`.
+fn crate_modules(code: &str) -> Vec<String> {
+    let first_word = |text: &str| -> String {
+        text.trim_start()
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_')
+            .collect()
+    };
+    let mut modules = Vec::new();
+    for (at, found) in code.match_indices("crate::") {
+        let after = &code[at + found.len()..];
+        match after.strip_prefix('{') {
+            Some(group) => {
+                let group = group.split('}').next().unwrap_or_default();
+                modules.extend(
+                    group
+                        .split(',')
+                        .map(first_word)
+                        .filter(|word| !word.is_empty()),
+                );
+            }
+            None => modules.push(first_word(after)),
+        }
+    }
+    modules
+}
+
+/// A feature module does one thing and reaches only what it is allowed to.
+/// Every file but `command.rs` turns values into values: no files, processes,
+/// environment or network. `command.rs` is where a module meets the disk.
+fn assert_feature_is_isolated(module: &str, may_use: &[&str]) {
+    for (name, code) in module_code(module) {
+        for used in crate_modules(&code) {
+            let allowed =
+                may_use.contains(&used.as_str()) || (name == "command.rs" && used == "load");
+            assert!(allowed, "{module}/{name} reaches into crate::{used}");
+        }
         if name != "command.rs" {
             for banned in [
                 "std::fs",
@@ -134,9 +172,25 @@ fn trace_parsers_stay_pure() {
             ] {
                 assert!(
                     !code.contains(banned),
-                    "{name} must stay pure but uses {banned}"
+                    "{module}/{name} must stay pure but uses {banned}"
                 );
             }
         }
     }
+}
+
+/// The trace parsers turn text into a summary and do nothing else, so a new
+/// agent's parser cannot start running commands, touching files or reaching
+/// into the runner.
+#[test]
+fn trace_parsers_stay_pure() {
+    assert!(module_code("trace").len() >= 4);
+    assert_feature_is_isolated("trace", &[]);
+}
+
+/// Measuring a run against the fix needs the trace summary and nothing else.
+#[test]
+fn retrieval_measures_from_the_trace_summary_only() {
+    assert!(module_code("retrieval").len() >= 2);
+    assert_feature_is_isolated("retrieval", &["trace"]);
 }

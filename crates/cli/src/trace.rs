@@ -13,11 +13,15 @@ mod command_code;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use command::show;
+pub use command::{find, show};
 use serde_json::Value;
 
 /// Longest final message kept, in characters.
 const FINAL_TEXT_CHARS: usize = 500;
+
+/// Longest shell command kept, in characters. A script written into a heredoc
+/// can be far longer than the part that says which files it touches.
+const COMMAND_CHARS: usize = 2000;
 
 /// Which agent wrote the trace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +92,9 @@ pub struct TraceSummary {
     pub test_commands: u64,
     pub files_read: BTreeSet<String>,
     pub files_edited: BTreeSet<String>,
+    /// Every shell command, cut to a fixed length. Agents that work only through
+    /// the shell name the files they look at here, not in a read tool.
+    pub commands: Vec<String>,
     pub tokens: Tokens,
     /// The agent's own estimate. Not every agent reports one.
     pub cost_usd: Option<f64>,
@@ -108,6 +115,7 @@ impl TraceSummary {
             test_commands: 0,
             files_read: BTreeSet::new(),
             files_edited: BTreeSet::new(),
+            commands: Vec::new(),
             tokens: Tokens::default(),
             cost_usd: None,
             agent_secs: None,
@@ -124,10 +132,12 @@ impl TraceSummary {
     /// Records one tool call. `command` is the shell command, for a command tool.
     fn call(&mut self, tool: Tool, path: Option<&str>, command: Option<&str>) {
         *self.tool_calls.entry(tool).or_default() += 1;
-        if let (Tool::Command, Some(command)) = (tool, command)
-            && starts_a_test_runner(command)
-        {
-            self.test_commands += 1;
+        if let (Tool::Command, Some(command)) = (tool, command) {
+            if starts_a_test_runner(command) {
+                self.test_commands += 1;
+            }
+            self.commands
+                .push(command.chars().take(COMMAND_CHARS).collect());
         }
         if let Some(path) = path.map(in_checkout) {
             match tool {

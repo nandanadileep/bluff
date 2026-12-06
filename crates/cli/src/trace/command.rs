@@ -26,7 +26,7 @@ pub fn show(path: &Path) -> Result<ExitCode> {
 
 /// The traces at `path`: the file itself, a run folder's `trace.jsonl`, or the
 /// `trace.jsonl` of each `run-NN` folder in a batch folder.
-fn find(path: &Path) -> Result<Vec<(String, PathBuf)>> {
+pub fn find(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     if path.is_file() {
         return Ok(vec![(path.display().to_string(), path.to_path_buf())]);
     }

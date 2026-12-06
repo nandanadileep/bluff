@@ -8,6 +8,7 @@ mod load;
 mod mine;
 mod power;
 mod results;
+mod retrieval;
 mod run;
 mod shell;
 mod summary;
@@ -27,5 +28,6 @@ fn main() -> Result<ExitCode> {
         args::Command::Summary(folder) => summary::show(&folder),
         args::Command::Power(args) => power::run(&args),
         args::Command::Trace(path) => trace::show(&path),
+        args::Command::Retrieval { task, runs } => retrieval::show(&task, &runs),
     }
 }
