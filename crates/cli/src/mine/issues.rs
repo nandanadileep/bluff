@@ -20,6 +20,9 @@ pub struct Issue {
     pub title: String,
     pub body: String,
     pub url: String,
+    /// The label names on the issue. Lines saved before labels were kept lack
+    /// this field, so they fail to parse and are asked for again.
+    pub labels: Vec<String>,
 }
 
 impl Issue {
@@ -104,6 +107,30 @@ pub fn usable(issue: &Issue, max_chars: usize) -> bool {
         || title.contains("meta issue")
         || title.contains("tracking issue");
     !not_a_bug && issue.instruction().chars().count() <= max_chars
+}
+
+/// Whether the issue is of one of the `kinds` asked for with `--only`, such as
+/// `BUG`: its title starts that way (`BUG: ...`), or one of its labels does
+/// (`Bug`, `Regression` for `REGR`). A commit titled `BUG:` can close a cleanup
+/// or a docs issue, and that is no bug report for an agent to fix.
+pub fn of_kind(issue: &Issue, kinds: &[String]) -> bool {
+    let head = issue
+        .title
+        .split_once(':')
+        .map_or("", |(head, _)| head)
+        .to_uppercase();
+    let title_words: Vec<&str> = head
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .filter(|word| !word.is_empty())
+        .collect();
+    kinds.iter().any(|kind| {
+        let kind = kind.to_uppercase();
+        title_words.contains(&kind.as_str())
+            || issue
+                .labels
+                .iter()
+                .any(|label| label.to_uppercase().starts_with(&kind))
+    })
 }
 
 /// Keeps the first candidate for each issue, which is the newest commit. Several
@@ -208,7 +235,8 @@ impl Gh {
     fn closing_issues(&self, number: u64) -> Result<Vec<Issue>> {
         const QUERY: &str = "query($owner: String!, $name: String!, $number: Int!) { \
             repository(owner: $owner, name: $name) { pullRequest(number: $number) { \
-            closingIssuesReferences(first: 5) { nodes { number title body url } } } } }";
+            closingIssuesReferences(first: 5) { nodes { number title body url \
+            labels(first: 20) { nodes { name } } } } } } }";
         let args = [
             "api".to_string(),
             "graphql".into(),
@@ -322,7 +350,20 @@ fn parse_issue(json: &Value) -> Option<Issue> {
         // An issue with no description has a null body.
         body: json["body"].as_str().unwrap_or_default().to_string(),
         url: url.to_string(),
+        labels: label_names(json),
     })
+}
+
+/// The labels as the REST API (`[{"name": ..}]`) or GraphQL
+/// (`{"nodes": [{"name": ..}]}`) returns them.
+fn label_names(json: &Value) -> Vec<String> {
+    let labels = &json["labels"];
+    let list = labels["nodes"].as_array().or_else(|| labels.as_array());
+    list.into_iter()
+        .flatten()
+        .filter_map(|label| label["name"].as_str().or_else(|| label.as_str()))
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -337,7 +378,64 @@ mod tests {
             title: format!("issue {number}"),
             body: "text".into(),
             url: format!("https://example.com/{number}"),
+            labels: Vec::new(),
         }
+    }
+
+    fn labelled(title: &str, labels: &[&str]) -> Issue {
+        Issue {
+            title: title.into(),
+            labels: labels.iter().map(|label| label.to_string()).collect(),
+            ..issue(1)
+        }
+    }
+
+    #[test]
+    fn an_issue_is_of_the_kind_by_its_title_or_its_label() {
+        let kinds = ["BUG".to_string(), "REGR".to_string()];
+        assert!(of_kind(&labelled("BUG: crash", &[]), &kinds));
+        assert!(of_kind(
+            &labelled("wrong result when masking", &["Bug", "Indexing"]),
+            &kinds
+        ));
+        assert!(of_kind(
+            &labelled("slower than 1.5", &["Regression"]),
+            &kinds
+        ));
+        assert!(!of_kind(
+            &labelled("CLN: merge corr and corrwith", &["Clean", "Enhancement"]),
+            &kinds
+        ));
+        assert!(!of_kind(
+            &labelled("DOC: float_format is wrong", &["Docs"]),
+            &kinds
+        ));
+        assert!(!of_kind(
+            &labelled("API: be stricter", &["API Design"]),
+            &kinds
+        ));
+        assert!(!of_kind(&labelled("no prefix and no labels", &[]), &kinds));
+        // `BUG` as a word in the title, but not before the colon, is no kind.
+        assert!(!of_kind(
+            &labelled("DOC: the BUG section", &["Docs"]),
+            &kinds
+        ));
+    }
+
+    #[test]
+    fn labels_are_read_from_both_apis() {
+        let rest = serde_json::json!({
+            "number": 1, "title": "t", "html_url": "u",
+            "labels": [{"name": "Bug"}, {"name": "Indexing"}]
+        });
+        assert_eq!(parse_issue(&rest).unwrap().labels, ["Bug", "Indexing"]);
+        let graphql = serde_json::json!({
+            "number": 1, "title": "t", "url": "u",
+            "labels": {"nodes": [{"name": "Regression"}]}
+        });
+        assert_eq!(parse_issue(&graphql).unwrap().labels, ["Regression"]);
+        let none = serde_json::json!({"number": 1, "title": "t", "url": "u"});
+        assert!(parse_issue(&none).unwrap().labels.is_empty());
     }
 
     struct Fake(HashMap<u64, Result<Found, &'static str>>);
@@ -521,6 +619,7 @@ esac
             title: title.into(),
             body: body.into(),
             url: String::new(),
+            labels: Vec::new(),
         };
         for (title, usable_at_100) in [
             ("BUG: crash", true),

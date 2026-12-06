@@ -398,6 +398,7 @@ done
                 title: "t".into(),
                 body: String::new(),
                 url: "u".into(),
+                labels: Vec::new(),
             },
         };
         (dir, candidate)

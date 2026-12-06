@@ -22,6 +22,18 @@ pub fn run(args: &MineArgs) -> Result<ExitCode> {
         (super::issues::attach(commits, &gh)?, Some((owner, name)))
     };
     funnel.with_issue = candidates.len();
+    // The commit's title says BUG, but the issue it closes can be a cleanup or docs.
+    let candidates: Vec<_> = match &args.only {
+        Some(kinds) => {
+            let kept: Vec<_> = candidates
+                .into_iter()
+                .filter(|candidate| super::issues::of_kind(&candidate.issue, kinds))
+                .collect();
+            funnel.kind_issue = Some(kept.len());
+            kept
+        }
+        None => candidates,
+    };
     let candidates: Vec<_> = candidates
         .into_iter()
         .filter(|candidate| super::issues::usable(&candidate.issue, args.max_issue_chars))

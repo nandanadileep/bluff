@@ -157,6 +157,8 @@ pub struct Funnel {
     pub small: usize,
     /// Set after the issue lookup.
     pub with_issue: usize,
+    /// Set when `--only` was given: the issues that are of that kind too.
+    pub kind_issue: Option<usize>,
     /// Issues that are not too long, and not a question or a tracking issue.
     pub usable_issue: usize,
     /// One commit left for each issue.
@@ -214,6 +216,7 @@ pub fn filter(commits: Vec<Commit>, only: Option<&[String]>) -> (Vec<Commit>, Fu
         change_test_and_source,
         small: commits.len(),
         with_issue: 0,
+        kind_issue: None,
         usable_issue: 0,
         one_per_issue: 0,
         verified: None,
@@ -281,6 +284,9 @@ pub fn print(candidates: &[&Candidate], funnel: &Funnel) {
         funnel.small
     );
     println!("  link an issue: {}", funnel.with_issue);
+    if let Some(kind_issue) = funnel.kind_issue {
+        println!("  the issue is of the kind asked for, by title or label: {kind_issue}");
+    }
     println!(
         "  issue is not a question, a tracking issue or too long: {}",
         funnel.usable_issue
@@ -444,6 +450,7 @@ mod tests {
                 change_test_and_source: 4,
                 small: 2,
                 with_issue: 0,
+                kind_issue: None,
                 usable_issue: 0,
                 one_per_issue: 0,
                 verified: None,

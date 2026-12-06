@@ -152,6 +152,7 @@ mod tests {
                     title: "avg crashes".into(),
                     body: "with \"quotes\"\nand lines".into(),
                     url: "https://github.com/o/n/issues/1".into(),
+                    labels: Vec::new(),
                 },
             },
             checked: Checked {
