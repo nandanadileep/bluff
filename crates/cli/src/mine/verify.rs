@@ -288,7 +288,8 @@ pub fn verify(
 }
 
 /// Checks the candidates one after another, until `max_tasks` of them pass.
-/// Also returns how many were checked, since the rest were never tried.
+/// `on_verified` runs as soon as a candidate passes, so a later crash cannot
+/// lose it. Also returns how many were checked, since the rest were never tried.
 pub fn verify_all(
     source: &str,
     candidates: Vec<Candidate>,
@@ -296,6 +297,7 @@ pub fn verify_all(
     runner: &str,
     limit: Duration,
     max_tasks: Option<usize>,
+    mut on_verified: impl FnMut(&Verified) -> Result<()>,
 ) -> Result<(Vec<Verified>, usize)> {
     let mut verified = Vec::new();
     let mut tried = 0;
@@ -308,7 +310,9 @@ pub fn verify_all(
         match verify(source, &candidate, setup, runner, limit)? {
             Ok(checked) => {
                 println!("  {short} verified: {}", checked.review.describe());
-                verified.push(Verified { candidate, checked });
+                let task = Verified { candidate, checked };
+                on_verified(&task)?;
+                verified.push(task);
             }
             Err(reason) => {
                 println!("  {short} dropped: {}", reason.describe());

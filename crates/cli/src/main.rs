@@ -1,5 +1,6 @@
 mod agent;
 mod args;
+mod awake;
 mod batch;
 mod changes;
 mod checkout;
@@ -65,6 +66,7 @@ fn main() -> Result<ExitCode> {
         }
     };
     let tasks = load_tasks(&task_path, configs.len() == 2)?;
+    awake::keep_awake();
     commands::catch_interrupts()?;
     // Exit code 1 means `bluff` was called wrongly, 2 that the batch broke,
     // 3 that it stopped at the spending limit and 130 that Ctrl+C stopped it.
@@ -89,6 +91,7 @@ fn label(tasks: &[Task]) -> &str {
 
 /// Looks through a repo's history for commits that could become tasks.
 fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
+    awake::keep_awake();
     commands::catch_interrupts()?;
     let (commits, mut funnel) = mine::scan(&args.repo, args.scan, args.only.as_deref())?;
     let (candidates, github) = if commits.is_empty() {
@@ -121,6 +124,9 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     );
     let runner = args.pytest.as_deref().unwrap_or(mine::verify::PYTEST);
     let source = mine::source_of(&args.repo);
+    let out = args.out.as_deref().unwrap_or(Path::new("tasks-mined"));
+    // Each task is written as soon as it passes, so a crash keeps what was found.
+    let mut written = 0;
     let (verified, tried) = mine::verify::verify_all(
         &source,
         candidates,
@@ -129,6 +135,18 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
         args.command_limit_secs
             .map_or(COMMAND_LIMIT, Duration::from_secs),
         args.max_tasks,
+        |task| {
+            let Some((owner, name)) = &github else {
+                return Ok(());
+            };
+            let url = format!("https://github.com/{owner}/{name}");
+            let files = mine::write::write_all(out, name, &url, setup, std::slice::from_ref(task))?;
+            for file in &files {
+                println!("  wrote {}", file.display());
+            }
+            written += files.len();
+            Ok(())
+        },
     )?;
     funnel.verified = Some(mine::Verification {
         passed: verified.len(),
@@ -136,14 +154,11 @@ fn mine_repo(args: &args::MineArgs) -> Result<ExitCode> {
     });
     let kept: Vec<&mine::Candidate> = verified.iter().map(|task| &task.candidate).collect();
     mine::print(&kept, &funnel);
-    let Some((owner, name)) = github.filter(|_| !verified.is_empty()) else {
+    if verified.is_empty() {
         println!("no task passed verification, so no file was written");
-        return Ok(ExitCode::SUCCESS);
-    };
-    let out = args.out.as_deref().unwrap_or(Path::new("tasks-mined"));
-    let url = format!("https://github.com/{owner}/{name}");
-    let written = mine::write::write_all(out, &name, &url, setup, &verified)?;
-    println!("wrote {} task files to {}", written.len(), out.display());
+    } else {
+        println!("wrote {written} new task files to {}", out.display());
+    }
     Ok(ExitCode::SUCCESS)
 }
 

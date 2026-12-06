@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
+use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::TempDir;
@@ -22,6 +23,59 @@ fn check_sha(name: &str, sha: &str) -> Result<()> {
     Ok(())
 }
 
+/// How long to wait before each new try of a fetch that failed on the network.
+const FETCH_RETRY_WAITS: [Duration; 3] = [
+    Duration::from_secs(3),
+    Duration::from_secs(15),
+    Duration::from_secs(60),
+];
+
+/// Whether a git error looks like a dropped connection that may work next time.
+/// A wrong SHA or a missing repo is not one, and retrying it would only wait.
+fn is_network_error(message: &str) -> bool {
+    [
+        "RPC failed",
+        "early EOF",
+        "unexpected disconnect",
+        "Connection reset",
+        "Connection timed out",
+        "Could not resolve host",
+        "Failed to connect",
+        "remote end hung up",
+        "HTTP/2 stream",
+        "SSL_ERROR",
+        "TLS",
+    ]
+    .iter()
+    .any(|marker| message.contains(marker))
+}
+
+/// Fetches one commit, trying again after a dropped connection.
+fn fetch(git_dir: &Path, repo: &str, commit: &str) -> Result<()> {
+    let mut waits = FETCH_RETRY_WAITS.iter();
+    loop {
+        // `--git-dir` instead of `-C`, so a relative `repo` path still resolves from here.
+        // `--` stops a task file from passing options to git.
+        let result = run(git()
+            .arg("--git-dir")
+            .arg(git_dir)
+            .args(["fetch", "--quiet", "--no-tags", "--"])
+            .arg(repo)
+            .arg(commit));
+        match (result, waits.next()) {
+            (Ok(_), _) => return Ok(()),
+            (Err(error), Some(wait)) if is_network_error(&format!("{error:#}")) => {
+                eprintln!(
+                    "  fetch of {commit:.8} failed, trying again in {}s",
+                    wait.as_secs()
+                );
+                std::thread::sleep(*wait);
+            }
+            (Err(error), _) => return Err(error),
+        }
+    }
+}
+
 impl Checkout {
     pub fn create(repo: &str, base_commit: &str) -> Result<Self> {
         check_sha("base_commit", base_commit)?;
@@ -30,14 +84,7 @@ impl Checkout {
         let git_dir = dir.path().join(".git");
 
         run(git().args(["init", "--quiet"]).arg(dir.path()))?;
-        // `--git-dir` instead of `-C`, so a relative `repo` path still resolves from here.
-        // `--` stops a task file from passing options to git.
-        run(git()
-            .arg("--git-dir")
-            .arg(&git_dir)
-            .args(["fetch", "--quiet", "--no-tags", "--"])
-            .arg(repo)
-            .arg(base_commit))?;
+        fetch(&git_dir, repo, base_commit)?;
         run(git().arg("-C").arg(dir.path()).args([
             "checkout",
             "--quiet",
@@ -172,6 +219,14 @@ pub fn run(command: &mut Command) -> Result<String> {
 #[cfg(test)]
 pub mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_dropped_connection_is_tried_again() {
+        let reset = "git failed: error: RPC failed; curl 56 Recv failure: Connection reset by peer";
+        assert!(is_network_error(reset));
+        let missing = "git failed: fatal: remote error: upload-pack: not our ref";
+        assert!(!is_network_error(missing));
+    }
 
     pub fn empty_repo() -> TempDir {
         let dir = TempDir::new().unwrap();
