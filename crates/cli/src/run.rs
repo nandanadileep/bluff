@@ -9,7 +9,7 @@ use anyhow::{Context, Result, ensure};
 use bluff_core::{Config, Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
 
 use crate::args::{Args, CompareArgs};
-use crate::trial::Graded;
+use crate::trial::{Graded, Timing};
 use crate::{agent, awake, batch, load, shell, summary, trial};
 
 /// `bluff run`: one task under one config.
@@ -142,15 +142,20 @@ fn batches(
     });
 
     let folder_paths: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
+    // Each task's baseline check runs once in this command, not once per run.
+    let mut baseline_checked = vec![false; tasks.len()];
     let report = batch::run_many(&folder_paths, trials, limit, |index, run| {
         let (task, config) = (index / configs.len(), index % configs.len());
         let result = one_run(
             &tasks[task],
             &configs[config],
-            &task_fingerprints[task],
-            &runner_fingerprints[config],
+            Fingerprints {
+                task: &task_fingerprints[task],
+                runner: &runner_fingerprints[config],
+            },
             command_limit,
             claude,
+            &mut baseline_checked[task],
             run,
         )?;
         // The folder is named after the agent's version. A run that says otherwise
@@ -233,15 +238,22 @@ fn batches(
     })
 }
 
+/// What a saved result records about the task and the setup it ran under.
+#[derive(Clone, Copy)]
+struct Fingerprints<'a> {
+    task: &'a str,
+    runner: &'a str,
+}
+
 /// One run of the task, in `folder`. The caller saves the result. `None` means
 /// Ctrl+C stopped it.
 fn one_run(
     task: &Task,
     config: &Config,
-    task_fingerprint: &str,
-    runner_fingerprint: &str,
+    fingerprints: Fingerprints,
     command_limit: Duration,
     claude: &Path,
+    baseline_checked: &mut bool,
     folder: &Path,
 ) -> Result<Option<TrialResult>> {
     let trace = folder.join("trace.jsonl");
@@ -249,7 +261,7 @@ fn one_run(
     let started = Instant::now();
     let mut agent = None;
     let mut cost_usd = None;
-    let graded = trial::attempt(task, command_limit, |work| {
+    let graded = trial::attempt(task, command_limit, baseline_checked, |work| {
         let run = agent::run(claude, config, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;
@@ -262,6 +274,7 @@ fn one_run(
         protected_changes: Vec::new(),
         patch: String::new(),
         test_output: String::new(),
+        timing: Timing::default(),
     });
     // A run cut short by Ctrl+C says nothing about the agent.
     if shell::interrupted() {
@@ -270,8 +283,8 @@ fn one_run(
     let result = TrialResult {
         schema_version: SCHEMA_VERSION,
         task_id: task.id.clone(),
-        task_fingerprint: task_fingerprint.into(),
-        runner_fingerprint: runner_fingerprint.into(),
+        task_fingerprint: fingerprints.task.into(),
+        runner_fingerprint: fingerprints.runner.into(),
         outcome: graded.outcome,
         agent,
         protected_changes: graded.protected_changes,
@@ -280,8 +293,21 @@ fn one_run(
         trace_path: trace.exists().then_some(trace),
     };
     describe(&result);
+    println!("{}: {}", result.task_id, describe_timing(&graded.timing));
     save_evidence(&result, &graded.patch, &graded.test_output, folder);
     Ok(Some(result))
+}
+
+/// Where the run's time went, in words.
+fn describe_timing(timing: &Timing) -> String {
+    let baseline = timing.baseline_secs.map_or(
+        "baseline check skipped, done earlier in this command".to_string(),
+        |secs| format!("baseline check {secs:.0}s"),
+    );
+    format!(
+        "time: {baseline}, agent {:.0}s, grading {:.0}s",
+        timing.agent_secs, timing.grading_secs
+    )
 }
 
 /// Keeps what explains a verdict next to `result.json`: the agent's changes,

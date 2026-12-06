@@ -1,5 +1,5 @@
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use bluff_core::{Outcome, Task, TestGroup};
@@ -9,6 +9,17 @@ use crate::changes;
 use crate::checkout::Checkout;
 use crate::shell::{self, Before};
 
+/// Where the time of one run went, in seconds. Setup is most of it for a repo
+/// that has to be built, so this is what to look at before trying to speed a
+/// study up.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct Timing {
+    /// `None` when the task had already been checked in this command.
+    pub baseline_secs: Option<f64>,
+    pub agent_secs: f64,
+    pub grading_secs: f64,
+}
+
 pub struct Graded {
     pub outcome: Outcome,
     /// Protected files the agent changed. Those changes never reached the tests.
@@ -17,20 +28,36 @@ pub struct Graded {
     pub patch: String,
     /// What the last test command printed. Empty when no test ran.
     pub test_output: String,
+    pub timing: Timing,
 }
 
 /// One run of a task. Every `Err` is a problem with our setup or the task,
 /// not a verdict on the agent. `limit` applies to each setup or test command.
+///
+/// `baseline_checked` is whether this task already passed its baseline check
+/// earlier in the same command. The check builds the repo and runs the tests on
+/// untouched code, which says the same thing every time, so it runs once and
+/// sets the flag.
 pub fn attempt(
     task: &Task,
     limit: Duration,
+    baseline_checked: &mut bool,
     agent: impl FnOnce(&Path) -> Result<AgentEnd>,
 ) -> Result<Graded> {
-    check_baseline(task, limit)?;
+    let mut timing = Timing::default();
+    if !*baseline_checked {
+        let started = Instant::now();
+        check_baseline(task, limit)?;
+        timing.baseline_secs = Some(started.elapsed().as_secs_f64());
+        *baseline_checked = true;
+    }
 
     // The agent starts without the tests of a `test_commit`.
     let work = prepare(task, limit, false)?;
-    let unfinished = match agent(work.path())? {
+    let started = Instant::now();
+    let ended = agent(work.path())?;
+    timing.agent_secs = started.elapsed().as_secs_f64();
+    let unfinished = match ended {
         AgentEnd::Finished => None,
         AgentEnd::TimedOut => Some(Outcome::Timeout),
         AgentEnd::Crashed { stderr } => Some(Outcome::AgentCrash { stderr }),
@@ -41,10 +68,12 @@ pub fn attempt(
             protected_changes: Vec::new(),
             patch: String::new(),
             test_output: String::new(),
+            timing,
         });
     }
 
     // The tests run in a folder the agent never touched.
+    let started = Instant::now();
     let clean = prepare(task, limit, true)?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
     let patch = changes::patch(&clean)?;
@@ -53,11 +82,13 @@ pub fn attempt(
         (Outcome::Pass, _) => test(TestGroup::PassToPass, &task.pass_to_pass)?,
         other => other,
     };
+    timing.grading_secs = started.elapsed().as_secs_f64();
     Ok(Graded {
         outcome,
         protected_changes,
         patch,
         test_output,
+        timing,
     })
 }
 
@@ -149,7 +180,7 @@ mod tests {
 
     /// Runs the task with a fake agent that does its work and finishes.
     fn graded(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Graded> {
-        attempt(task, limit, |dir| {
+        attempt(task, limit, &mut false, |dir| {
             agent(dir);
             Ok(AgentEnd::Finished)
         })
@@ -238,6 +269,40 @@ mod tests {
             let error = rejection(&task, Duration::from_secs(2));
             assert!(error.contains(reason), "{fail_to_pass}: {error}");
         }
+    }
+
+    #[test]
+    fn the_baseline_is_checked_once_and_only_a_passing_check_counts() {
+        let started = std::cell::Cell::new(0);
+        let agent = |_: &Path| {
+            started.set(started.get() + 1);
+            Ok(AgentEnd::Finished)
+        };
+        // A usable task passes the check, which sets the flag; a later run skips it.
+        let (_repo, usable) = task();
+        let mut checked = false;
+        let first = attempt(&usable, LIMIT, &mut checked, agent).unwrap();
+        assert!(checked);
+        assert!(first.timing.baseline_secs.is_some());
+        let second = attempt(&usable, LIMIT, &mut checked, agent).unwrap();
+        assert_eq!(second.timing.baseline_secs, None, "the check was skipped");
+        assert_eq!(started.get(), 2);
+
+        // An unusable task fails the check, leaves the flag unset, and no agent starts.
+        let (_repo, mut unusable) = task();
+        unusable.fail_to_pass = "true".into();
+        let mut checked = false;
+        assert!(attempt(&unusable, LIMIT, &mut checked, agent).is_err());
+        assert!(
+            !checked,
+            "a task that failed its check must be checked again"
+        );
+        assert_eq!(started.get(), 2);
+
+        // With the flag set the check does not run at all, so the agent does start.
+        let mut checked = true;
+        attempt(&unusable, LIMIT, &mut checked, agent).unwrap();
+        assert_eq!(started.get(), 3);
     }
 
     #[test]
@@ -402,7 +467,7 @@ mod tests {
     fn an_agent_that_did_not_finish_is_not_tested() {
         let (_repo, task) = task();
         let end = |end: AgentEnd| {
-            attempt(&task, LIMIT, |dir| {
+            attempt(&task, LIMIT, &mut false, |dir| {
                 add_fix(dir);
                 Ok(end)
             })
@@ -419,7 +484,7 @@ mod tests {
     #[test]
     fn an_agent_we_could_not_run_is_our_error() {
         let (_repo, task) = task();
-        let run = attempt(&task, LIMIT, |_| anyhow::bail!("login failed"));
+        let run = attempt(&task, LIMIT, &mut false, |_| anyhow::bail!("login failed"));
         assert!(run.is_err_and(|error| error.to_string() == "login failed"));
     }
 
@@ -440,7 +505,7 @@ mod tests {
     fn folders_locked_by_an_unfinished_agent_are_still_deleted() {
         let (_repo, task) = task();
         let mut folder = std::path::PathBuf::new();
-        attempt(&task, LIMIT, |dir| {
+        attempt(&task, LIMIT, &mut false, |dir| {
             folder = dir.to_path_buf();
             write(dir, "locked/file", "");
             fs::set_permissions(dir.join("locked"), Permissions::from_mode(0o000)).unwrap();
