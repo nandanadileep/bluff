@@ -55,6 +55,23 @@ pub struct CustomAgent {
     /// tested. Any other code is a crash.
     #[serde(default = "zero")]
     pub finished_exit_codes: Vec<i32>,
+    /// Runs the agent in a Docker container instead of on this machine.
+    #[serde(default)]
+    pub container: Option<Container>,
+}
+
+/// A Docker container for a custom agent. The agent sees the task's folder and
+/// the variables listed here, and nothing else of this machine. It still has
+/// the network, because it has to reach its model.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Container {
+    /// An image that has the agent installed. `command` runs inside it.
+    pub image: String,
+    /// Names of variables to pass in from this machine, such as an API key.
+    /// Nothing else of this machine's environment reaches the agent.
+    #[serde(default)]
+    pub env: Vec<String>,
 }
 
 fn zero() -> Vec<i32> {
@@ -110,6 +127,21 @@ impl Config {
                 !custom.finished_exit_codes.is_empty(),
                 "custom_agent.finished_exit_codes is empty: leave it out for the default of 0"
             );
+            if let Some(container) = &custom.container {
+                ensure!(
+                    !container.image.is_empty()
+                        && !container.image.starts_with('-')
+                        && !container.image.contains(char::is_whitespace),
+                    "custom_agent.container.image must be an image name such as `node:24`"
+                );
+                for name in &container.env {
+                    ensure!(
+                        !name.is_empty()
+                            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+                        "custom_agent.container.env has `{name}`: give a variable name, not a value"
+                    );
+                }
+            }
         }
         Ok(())
     }
@@ -345,6 +377,7 @@ mod tests {
             command: command.iter().map(|word| word.to_string()).collect(),
             version_command: version.iter().map(|word| word.to_string()).collect(),
             finished_exit_codes: vec![0],
+            container: None,
         };
         let fine = Config {
             custom_agent: Some(custom(&["agent", "{instruction}"], &["agent", "--version"])),
@@ -362,6 +395,21 @@ mod tests {
                 ..Config::default()
             };
             assert!(config.check().is_err(), "{config:?}");
+        }
+        for (image, env, fine_container) in [
+            ("node:24", vec!["API_KEY"], true),
+            ("", vec![], false),
+            ("--privileged", vec![], false),
+            ("node 24", vec![], false),
+            ("node:24", vec!["KEY=secret"], false),
+            ("node:24", vec![""], false),
+        ] {
+            let mut config = fine.clone();
+            config.custom_agent.as_mut().unwrap().container = Some(Container {
+                image: image.into(),
+                env: env.iter().map(|name| name.to_string()).collect(),
+            });
+            assert_eq!(config.check().is_ok(), fine_container, "{image} {env:?}");
         }
         let mut with_prompt = fine.clone();
         with_prompt.append_system_prompt = Some("Be brief.".into());

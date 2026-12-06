@@ -1,13 +1,15 @@
 use std::fs::File;
 use std::io::{Read, Seek, Write};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
-use bluff_core::{AgentInfo, Config, CustomAgent};
+use bluff_core::{AgentInfo, Config, Container, CustomAgent};
 use rustix::process::{Pid, Signal, kill_process_group};
 use serde_json::Value;
 
@@ -77,11 +79,12 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 pub fn settings_text(config: &Config) -> String {
     if let Some(custom) = &config.custom_agent {
         return format!(
-            "custom agent\n{}\n{}\n{:?}\nmodel {}",
+            "custom agent\n{}\n{}\n{:?}\nmodel {}\ncontainer {:?}",
             custom.command.join("\0"),
             custom.version_command.join("\0"),
             custom.finished_exit_codes,
-            config.model
+            config.model,
+            custom.container
         );
     }
     let environment: Vec<String> = ENVIRONMENT
@@ -168,9 +171,13 @@ pub fn version_for(program: &Path, config: &Config) -> Result<String> {
 }
 
 /// What the results of a run say the version is. For a custom agent, it says
-/// there was no sandbox, so such results are never taken for Claude Code's.
+/// whether there was a sandbox, so such results are never taken for Claude Code's.
 pub fn reported_version(config: &Config, version: &str) -> String {
     match &config.custom_agent {
+        Some(CustomAgent {
+            container: Some(container),
+            ..
+        }) => format!("{version} (docker {})", container.image),
         Some(_) => format!("{version} (no sandbox)"),
         None => version.to_string(),
     }
@@ -229,9 +236,68 @@ fn instruction_file(instruction: &str) -> Result<File> {
     Ok(input)
 }
 
-/// Runs another agent on `instruction` inside `work`. It runs on your machine
-/// like any program, with your environment and network, so nothing is hidden
-/// from it. Everything it prints goes to `trace`.
+/// The `docker run` arguments that run `arguments` in the container. Only the
+/// task's folder and the listed variables go in. `owner` is the folder's user
+/// and group, so the files the agent writes stay yours.
+fn docker_arguments(
+    container: &Container,
+    name: &str,
+    work: &Path,
+    owner: (u32, u32),
+    keeps_stdin: bool,
+    arguments: &[String],
+) -> Vec<String> {
+    let mut words: Vec<String> = ["run", "--rm", "--init", "--name", name]
+        .map(String::from)
+        .into();
+    if keeps_stdin {
+        words.push("--interactive".into());
+    }
+    words.extend(
+        [
+            "--cap-drop=ALL".into(),
+            "--security-opt=no-new-privileges".into(),
+            format!("--user={}:{}", owner.0, owner.1),
+            format!("--volume={}:/work", work.display()),
+            "--workdir=/work".into(),
+            // The user above has no home folder in the image.
+            "--env=HOME=/tmp".into(),
+        ]
+        .into_iter()
+        .chain(
+            container
+                .env
+                .iter()
+                .map(|variable| format!("--env={variable}")),
+        ),
+    );
+    words.push(container.image.clone());
+    words.extend(arguments.iter().cloned());
+    words
+}
+
+/// A name no other container of this command, or of another bluff, has.
+fn container_name() -> String {
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    format!(
+        "bluff-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, Ordering::Relaxed)
+    )
+}
+
+/// Stops the container named `name`. Killing the `docker run` program does not.
+fn kill_container(name: &str) {
+    let _ = Command::new("docker")
+        .args(["kill", name])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// Runs another agent on `instruction` inside `work`. Without a container it
+/// runs on your machine like any program, with your environment and network,
+/// so nothing is hidden from it. Everything it prints goes to `trace`.
 fn run_custom(
     custom: &CustomAgent,
     config: &Config,
@@ -254,9 +320,29 @@ fn run_custom(
                 .replace(INSTRUCTION, instruction)
         })
         .collect();
-    let mut command = Command::new(&arguments[0]);
+    let container_name = container_name();
+    let mut command = match &custom.container {
+        Some(container) => {
+            let meta = std::fs::metadata(work)?;
+            let words = docker_arguments(
+                container,
+                &container_name,
+                work,
+                (meta.uid(), meta.gid()),
+                !in_arguments,
+                &arguments,
+            );
+            let mut command = Command::new("docker");
+            command.args(words);
+            command
+        }
+        None => {
+            let mut command = Command::new(&arguments[0]);
+            command.args(&arguments[1..]);
+            command
+        }
+    };
     command
-        .args(&arguments[1..])
         .current_dir(work)
         .stdout(output.try_clone()?)
         .stderr(output)
@@ -271,6 +357,9 @@ fn run_custom(
         .with_context(|| format!("could not start {}", arguments[0]))?;
 
     let finished = shell::wait(&mut child, limit);
+    if custom.container.is_some() {
+        kill_container(&container_name);
+    }
     stop(&mut child)?;
     if shell::interrupted() {
         bail!("interrupted");
@@ -747,9 +836,63 @@ mod tests {
                 // An update notice first, as Command Code prints one.
                 version_command: words(&["sh", "-c", "echo Updated 1 to 2; echo '1.2.3 beta'"]),
                 finished_exit_codes: codes.to_vec(),
+                container: None,
             }),
             ..Config::default()
         }
+    }
+
+    #[test]
+    fn a_container_gets_the_task_folder_and_the_named_variables_only() {
+        let container = Container {
+            image: "agent:1".into(),
+            env: vec!["API_KEY".into()],
+        };
+        let words = docker_arguments(
+            &container,
+            "bluff-1-0",
+            Path::new("/tmp/work"),
+            (501, 20),
+            true,
+            &["agent".into(), "--flag".into(), "do it".into()],
+        );
+        // The image ends the options, so what follows is the agent's command.
+        let image = words.iter().position(|word| word == "agent:1").unwrap();
+        assert_eq!(words[image + 1..], ["agent", "--flag", "do it"]);
+        let options = &words[..image];
+        for wanted in [
+            "--rm",
+            "--interactive",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--user=501:20",
+            "--volume=/tmp/work:/work",
+            "--env=API_KEY",
+        ] {
+            assert!(options.contains(&wanted.to_string()), "{wanted}");
+        }
+        // One folder is mounted, and no variable carries a value from here.
+        assert_eq!(
+            options.iter().filter(|w| w.starts_with("--volume")).count(),
+            1
+        );
+        let variables: Vec<&String> = options.iter().filter(|w| w.starts_with("--env=")).collect();
+        assert_eq!(variables, ["--env=HOME=/tmp", "--env=API_KEY"]);
+        let without_stdin = docker_arguments(&container, "n", Path::new("/w"), (1, 1), false, &[]);
+        assert!(!without_stdin.contains(&"--interactive".to_string()));
+    }
+
+    #[test]
+    fn a_container_changes_what_the_results_say_and_the_setup_they_belong_to() {
+        let plain = custom("true", false, &[0]);
+        let mut boxed = plain.clone();
+        boxed.custom_agent.as_mut().unwrap().container = Some(Container {
+            image: "agent:1".into(),
+            env: Vec::new(),
+        });
+        assert_eq!(reported_version(&plain, "1.2.3"), "1.2.3 (no sandbox)");
+        assert_eq!(reported_version(&boxed, "1.2.3"), "1.2.3 (docker agent:1)");
+        assert_ne!(settings_text(&plain), settings_text(&boxed));
     }
 
     fn run_custom_agent(

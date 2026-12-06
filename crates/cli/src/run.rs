@@ -89,10 +89,12 @@ fn batches(
         .iter()
         .map(|config| agent::version_for(claude, config))
         .collect::<Result<_>>()?;
-    for config in configs
-        .iter()
-        .filter(|config| config.custom_agent.is_some())
-    {
+    for config in configs.iter().filter(|config| {
+        config
+            .custom_agent
+            .as_ref()
+            .is_some_and(|custom| custom.container.is_none())
+    }) {
         println!(
             "{}: NOT SANDBOXED. `{}` is a custom agent: it runs directly on this machine, \
              with your files, your environment and the network.",
