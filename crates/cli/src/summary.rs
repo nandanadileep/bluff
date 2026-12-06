@@ -88,10 +88,7 @@ pub fn render(results: &[TrialResult]) -> String {
         lines.push(format!("task: {}", first.task_id));
     }
     if let Some(agent) = results.iter().find_map(|result| result.agent.as_ref()) {
-        lines.push(format!(
-            "agent: {}, Claude Code {}",
-            agent.model, agent.version
-        ));
+        lines.push(format!("agent: {}, version {}", agent.model, agent.version));
     }
     lines.push(format!("runs saved: {}", results.len()));
     // An infra error says nothing about the agent, so it is not in the rate.
