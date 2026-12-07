@@ -4,10 +4,12 @@ mod awake;
 mod batch;
 mod changes;
 mod checkout;
+mod envcache;
 mod failure;
 mod load;
 mod mine;
 mod power;
+mod report;
 mod results;
 mod retrieval;
 mod run;
@@ -27,6 +29,7 @@ fn main() -> Result<ExitCode> {
     match args::parse(&args)? {
         args::Command::Run(args) => run::run(&args),
         args::Command::Compare(args) => run::compare(&args),
+        args::Command::Report(path) => report::show(&path),
         args::Command::Study(path) => run::compare(&study::load(&path)?),
         args::Command::Mine(args) => mine::command::run(&args),
         args::Command::Summary(folder) => summary::show(&folder),

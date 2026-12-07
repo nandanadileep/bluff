@@ -156,10 +156,18 @@ fn crate_modules(code: &str) -> Vec<String> {
 /// Every file but `command.rs` turns values into values: no files, processes,
 /// environment or network. `command.rs` is where a module meets the disk.
 fn assert_feature_is_isolated(module: &str, may_use: &[&str]) {
+    assert_isolated_but_for_its_command(module, may_use, &[]);
+}
+
+/// Like `assert_feature_is_isolated`, and `command.rs` may also reach into
+/// `command_may_use`, because it gathers what the rest of the feature needs.
+fn assert_isolated_but_for_its_command(module: &str, may_use: &[&str], command_may_use: &[&str]) {
     for (name, code) in module_code(module) {
         for used in crate_modules(&code) {
             let allowed = may_use.contains(&used.as_str())
-                || (name == "command.rs" && ["load", "runs"].contains(&used.as_str()));
+                || (name == "command.rs"
+                    && (["load", "runs"].contains(&used.as_str())
+                        || command_may_use.contains(&used.as_str())));
             assert!(allowed, "{module}/{name} reaches into crate::{used}");
         }
         if name != "command.rs" {
@@ -208,4 +216,24 @@ fn failure_reasons_come_from_the_summary_and_the_measure_only() {
 fn a_study_file_only_becomes_comparison_arguments() {
     assert!(module_code("study").len() >= 2);
     assert_feature_is_isolated("study", &["args"]);
+}
+
+/// The report turns numbers into text from the failure reasons and the power
+/// code. Only the part that reads saved runs may reach further.
+#[test]
+fn the_report_text_comes_from_failure_and_power_only() {
+    assert!(module_code("report").len() >= 2);
+    assert_isolated_but_for_its_command(
+        "report",
+        &["failure", "power"],
+        &[
+            "agent",
+            "batch",
+            "retrieval",
+            "run",
+            "shell",
+            "study",
+            "summary",
+        ],
+    );
 }

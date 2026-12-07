@@ -7,6 +7,7 @@ use bluff_core::{Outcome, Task, TestGroup};
 use crate::agent::AgentEnd;
 use crate::changes;
 use crate::checkout::Checkout;
+use crate::envcache::{EnvCache, Slot};
 use crate::shell::{self, Before};
 
 /// Where the time of one run went, in seconds. Setup is most of it for a repo
@@ -31,29 +32,46 @@ pub struct Graded {
     pub timing: Timing,
 }
 
+/// What one command remembers about a task between its runs.
+#[derive(Default)]
+pub struct Session {
+    /// Whether the task passed its baseline check earlier in this command.
+    baseline_checked: bool,
+    /// Where to keep the built environments, if they are kept.
+    cache: Option<EnvCache>,
+}
+
+impl Session {
+    pub fn with_cache(cache: EnvCache) -> Session {
+        Session {
+            baseline_checked: false,
+            cache: Some(cache),
+        }
+    }
+}
+
 /// One run of a task. Every `Err` is a problem with our setup or the task,
 /// not a verdict on the agent. `limit` applies to each setup or test command.
 ///
-/// `baseline_checked` is whether this task already passed its baseline check
-/// earlier in the same command. The check builds the repo and runs the tests on
-/// untouched code, which says the same thing every time, so it runs once and
-/// sets the flag.
+/// The baseline check builds the repo and runs the tests on untouched code,
+/// which says the same thing every time, so `session` makes it run once per
+/// command. With a cache in the session, the builds are kept as well.
 pub fn attempt(
     task: &Task,
     limit: Duration,
-    baseline_checked: &mut bool,
+    session: &mut Session,
     agent: impl FnOnce(&Path) -> Result<AgentEnd>,
 ) -> Result<Graded> {
     let mut timing = Timing::default();
-    if !*baseline_checked {
+    if !session.baseline_checked {
         let started = Instant::now();
-        check_baseline(task, limit)?;
+        check_baseline(task, limit, session.cache.as_ref())?;
         timing.baseline_secs = Some(started.elapsed().as_secs_f64());
-        *baseline_checked = true;
+        session.baseline_checked = true;
     }
 
     // The agent starts without the tests of a `test_commit`.
-    let work = prepare(task, limit, false)?;
+    let work = prepare(task, limit, false, session.cache.as_ref())?;
     let started = Instant::now();
     let ended = agent(work.path())?;
     timing.agent_secs = started.elapsed().as_secs_f64();
@@ -74,7 +92,7 @@ pub fn attempt(
 
     // The tests run in a folder the agent never touched.
     let started = Instant::now();
-    let clean = prepare(task, limit, true)?;
+    let clean = prepare(task, limit, true, session.cache.as_ref())?;
     let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
     let patch = changes::patch(&clean)?;
     let test = |group, command| shell::test_logged(group, command, clean.path(), limit);
@@ -94,8 +112,8 @@ pub fn attempt(
 
 /// Proves the task is usable on untouched code. It uses its own checkout,
 /// so files left by the tests never reach the agent.
-fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
-    let checkout = prepare(task, limit, true)?;
+fn check_baseline(task: &Task, limit: Duration, cache: Option<&EnvCache>) -> Result<()> {
+    let checkout = prepare(task, limit, true, cache)?;
     changes::check_protected_paths(&checkout, &task.protected_paths)?;
     for (name, command, expected) in [
         ("fail_to_pass", &task.fail_to_pass, Before::Fails),
@@ -106,9 +124,23 @@ fn check_baseline(task: &Task, limit: Duration) -> Result<()> {
     Ok(())
 }
 
-fn prepare(task: &Task, limit: Duration, with_tests: bool) -> Result<Checkout> {
-    let checkout = Checkout::create(&task.repo, &task.base_commit)?;
-    shell::setup(&task.setup_command, checkout.path(), limit)?;
+fn prepare(
+    task: &Task,
+    limit: Duration,
+    with_tests: bool,
+    cache: Option<&EnvCache>,
+) -> Result<Checkout> {
+    let checkout = match cache {
+        Some(cache) => {
+            let slot = if with_tests { Slot::Grade } else { Slot::Agent };
+            cache.checkout(task, slot, limit)?
+        }
+        None => {
+            let checkout = Checkout::create(&task.repo, &task.base_commit)?;
+            shell::setup(&task.setup_command, checkout.path(), limit)?;
+            checkout
+        }
+    };
     if let (true, Some(test_commit)) = (with_tests, &task.test_commit) {
         checkout.add_tests(&task.repo, test_commit, &task.protected_paths)?;
     }
@@ -180,7 +212,7 @@ mod tests {
 
     /// Runs the task with a fake agent that does its work and finishes.
     fn graded(task: &Task, limit: Duration, agent: impl FnOnce(&Path)) -> Result<Graded> {
-        attempt(task, limit, &mut false, |dir| {
+        attempt(task, limit, &mut Session::default(), |dir| {
             agent(dir);
             Ok(AgentEnd::Finished)
         })
@@ -280,29 +312,58 @@ mod tests {
         };
         // A usable task passes the check, which sets the flag; a later run skips it.
         let (_repo, usable) = task();
-        let mut checked = false;
-        let first = attempt(&usable, LIMIT, &mut checked, agent).unwrap();
-        assert!(checked);
+        let mut session = Session::default();
+        let first = attempt(&usable, LIMIT, &mut session, agent).unwrap();
+        assert!(session.baseline_checked);
         assert!(first.timing.baseline_secs.is_some());
-        let second = attempt(&usable, LIMIT, &mut checked, agent).unwrap();
+        let second = attempt(&usable, LIMIT, &mut session, agent).unwrap();
         assert_eq!(second.timing.baseline_secs, None, "the check was skipped");
         assert_eq!(started.get(), 2);
 
         // An unusable task fails the check, leaves the flag unset, and no agent starts.
         let (_repo, mut unusable) = task();
         unusable.fail_to_pass = "true".into();
-        let mut checked = false;
-        assert!(attempt(&unusable, LIMIT, &mut checked, agent).is_err());
+        let mut session = Session::default();
+        assert!(attempt(&unusable, LIMIT, &mut session, agent).is_err());
         assert!(
-            !checked,
+            !session.baseline_checked,
             "a task that failed its check must be checked again"
         );
         assert_eq!(started.get(), 2);
 
         // With the flag set the check does not run at all, so the agent does start.
-        let mut checked = true;
-        attempt(&unusable, LIMIT, &mut checked, agent).unwrap();
+        session.baseline_checked = true;
+        attempt(&unusable, LIMIT, &mut session, agent).unwrap();
         assert_eq!(started.get(), 3);
+    }
+
+    #[test]
+    fn runs_through_the_cache_build_each_slot_once_and_start_clean() {
+        let (_repo, mut task) = task();
+        let scratch = TempDir::new().unwrap();
+        let counter = scratch.path().join("count");
+        task.setup_command = format!(
+            "echo x >> {}; mkdir -p env && echo '*' > env/.gitignore",
+            counter.display()
+        );
+        let cache = EnvCache::new(&scratch.path().join("cache")).unwrap();
+        let mut session = Session::with_cache(cache);
+        let seen = std::cell::RefCell::new(Vec::new());
+        for _ in 0..3 {
+            let graded = attempt(&task, LIMIT, &mut session, |dir| {
+                // The last run's work must be gone.
+                seen.borrow_mut().push(dir.join("left-behind").exists());
+                fs::write(dir.join("left-behind"), "x").unwrap();
+                fs::write(dir.join("fixed"), "").unwrap();
+                Ok(AgentEnd::Finished)
+            })
+            .unwrap();
+            assert_eq!(graded.outcome, Outcome::Pass);
+        }
+        assert_eq!(*seen.borrow(), [false, false, false]);
+        // The agent's copy and the grading copy, built once each.
+        let builds = fs::read_to_string(&counter).unwrap().lines().count();
+        assert_eq!(builds, 2);
     }
 
     #[test]
@@ -467,7 +528,7 @@ mod tests {
     fn an_agent_that_did_not_finish_is_not_tested() {
         let (_repo, task) = task();
         let end = |end: AgentEnd| {
-            attempt(&task, LIMIT, &mut false, |dir| {
+            attempt(&task, LIMIT, &mut Session::default(), |dir| {
                 add_fix(dir);
                 Ok(end)
             })
@@ -484,7 +545,9 @@ mod tests {
     #[test]
     fn an_agent_we_could_not_run_is_our_error() {
         let (_repo, task) = task();
-        let run = attempt(&task, LIMIT, &mut false, |_| anyhow::bail!("login failed"));
+        let run = attempt(&task, LIMIT, &mut Session::default(), |_| {
+            anyhow::bail!("login failed")
+        });
         assert!(run.is_err_and(|error| error.to_string() == "login failed"));
     }
 
@@ -505,7 +568,7 @@ mod tests {
     fn folders_locked_by_an_unfinished_agent_are_still_deleted() {
         let (_repo, task) = task();
         let mut folder = std::path::PathBuf::new();
-        attempt(&task, LIMIT, &mut false, |dir| {
+        attempt(&task, LIMIT, &mut Session::default(), |dir| {
             folder = dir.to_path_buf();
             write(dir, "locked/file", "");
             fs::set_permissions(dir.join("locked"), Permissions::from_mode(0o000)).unwrap();

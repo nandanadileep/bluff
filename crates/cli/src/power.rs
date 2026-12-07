@@ -19,12 +19,12 @@ const FEWEST_TASKS: u64 = 10;
 #[derive(Debug, PartialEq)]
 pub struct PowerArgs {
     /// The spread of per-task differences, as a fraction (0.3 is 30 points).
-    sd: f64,
+    pub sd: f64,
     /// The difference to find, as a fraction.
-    effect: Option<f64>,
-    tasks: Option<u64>,
-    alpha: f64,
-    power: f64,
+    pub effect: Option<f64>,
+    pub tasks: Option<u64>,
+    pub alpha: f64,
+    pub power: f64,
 }
 
 pub fn parse(args: &[String]) -> Result<PowerArgs> {
@@ -77,7 +77,7 @@ pub fn run(args: &PowerArgs) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn render(args: &PowerArgs) -> String {
+pub fn render(args: &PowerArgs) -> String {
     let PowerArgs {
         sd,
         effect,

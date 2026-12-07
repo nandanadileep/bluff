@@ -1,5 +1,7 @@
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -11,7 +13,17 @@ use tempfile::TempDir;
 /// It holds the base commit and its ancestors only. Later commits may contain
 /// the solution, so they are never downloaded.
 pub struct Checkout {
-    dir: TempDir,
+    home: Home,
+    /// Held while this checkout is in use, for one that lives at a fixed path.
+    _lock: Option<Lock>,
+}
+
+/// Where a checkout lives.
+enum Home {
+    /// A new temporary folder, deleted on drop.
+    Temp(TempDir),
+    /// A folder at a fixed path, which the next user of the path replaces.
+    Fixed(PathBuf),
 }
 
 /// git also accepts branch names and short SHAs, which can change meaning later.
@@ -79,22 +91,30 @@ fn fetch(git_dir: &Path, repo: &str, commit: &str) -> Result<()> {
 impl Checkout {
     pub fn create(repo: &str, base_commit: &str) -> Result<Self> {
         check_sha("base_commit", base_commit)?;
-
         let dir = TempDir::with_prefix("bluff-").context("could not create a temporary folder")?;
-        let git_dir = dir.path().join(".git");
+        fill(dir.path(), repo, base_commit)?;
+        Ok(Self {
+            home: Home::Temp(dir),
+            _lock: None,
+        })
+    }
 
-        run(git().args(["init", "--quiet"]).arg(dir.path()))?;
-        fetch(&git_dir, repo, base_commit)?;
-        run(git().arg("-C").arg(dir.path()).args([
-            "checkout",
-            "--quiet",
-            "--detach",
-            base_commit,
-        ]))?;
-        // This file records where the code came from.
-        std::fs::remove_file(git_dir.join("FETCH_HEAD")).context("could not remove FETCH_HEAD")?;
+    /// Like `create`, in the folder `path` that must not exist yet. The folder
+    /// stays when the checkout is dropped.
+    pub fn create_at(path: &Path, repo: &str, base_commit: &str, lock: Lock) -> Result<Self> {
+        check_sha("base_commit", base_commit)?;
+        std::fs::create_dir_all(path)
+            .with_context(|| format!("could not create {}", path.display()))?;
+        fill(path, repo, base_commit)?;
+        Ok(Self::at(path, lock))
+    }
 
-        Ok(Self { dir })
+    /// A checkout that is already in `path`, such as a copy of one made earlier.
+    pub fn at(path: &Path, lock: Lock) -> Self {
+        Self {
+            home: Home::Fixed(path.to_path_buf()),
+            _lock: Some(lock),
+        }
     }
 
     /// Adds the files of `test_commit` that match `patterns` on top of the base
@@ -163,8 +183,116 @@ impl Checkout {
     }
 
     pub fn path(&self) -> &Path {
-        self.dir.path()
+        match &self.home {
+            Home::Temp(dir) => dir.path(),
+            Home::Fixed(path) => path,
+        }
     }
+}
+
+/// Claims a path for as long as it lives. The claim is a file that holds the
+/// pid of the program that made it, so a program that died without letting go
+/// does not block the path for ever.
+///
+/// It is not a `flock`: a program started in another thread shares the locked
+/// file with its parent until it begins to run, and that made a lock held
+/// by one run look held by two.
+#[derive(Debug)]
+pub struct Lock {
+    path: PathBuf,
+}
+
+impl Lock {
+    pub fn acquire(path: &Path) -> Result<Lock> {
+        // One try after removing a claim that nobody holds any more.
+        for _ in 0..2 {
+            match OpenOptions::new().write(true).create_new(true).open(path) {
+                Ok(mut file) => {
+                    write!(file, "{}", std::process::id())?;
+                    return Ok(Lock {
+                        path: path.to_path_buf(),
+                    });
+                }
+                Err(error) if error.kind() == ErrorKind::AlreadyExists => {
+                    let text = std::fs::read_to_string(path).unwrap_or_default();
+                    if text.trim().parse::<u32>().is_ok_and(is_running) {
+                        bail!(
+                            "another bluff is using the environment of this task ({}). \
+                             Wait for it, or run the tasks one command at a time",
+                            path.display()
+                        );
+                    }
+                    // Not a pid, or a program that is gone: the claim is stale.
+                    let _ = std::fs::remove_file(path);
+                }
+                Err(error) => {
+                    return Err(error)
+                        .with_context(|| format!("could not create {}", path.display()));
+                }
+            }
+        }
+        bail!("could not claim {}", path.display())
+    }
+}
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn is_running(pid: u32) -> bool {
+    i32::try_from(pid)
+        .ok()
+        .and_then(rustix::process::Pid::from_raw)
+        .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
+}
+
+/// Fetches the base commit into the empty folder `dir` and checks it out.
+fn fill(dir: &Path, repo: &str, base_commit: &str) -> Result<()> {
+    let git_dir = dir.join(".git");
+    run(git().args(["init", "--quiet"]).arg(dir))?;
+    fetch(&git_dir, repo, base_commit)?;
+    run(git()
+        .arg("-C")
+        .arg(dir)
+        .args(["checkout", "--quiet", "--detach", base_commit]))?;
+    // This file records where the code came from.
+    std::fs::remove_file(git_dir.join("FETCH_HEAD")).context("could not remove FETCH_HEAD")?;
+    Ok(())
+}
+
+/// Copies the folder `from` to `to`, which must not exist, keeping links,
+/// permissions and times. Where the disk can share data between copies, it does,
+/// so a copy of a big built repo takes seconds.
+pub fn copy_tree(from: &Path, to: &Path) -> Result<()> {
+    let copy = |flags: &[&str]| {
+        Command::new("cp")
+            .args(flags)
+            .arg(from)
+            .arg(to)
+            .output()
+            .context("could not start cp")
+    };
+    let flags: &[&str] = if cfg!(target_os = "macos") {
+        &["-c", "-a"]
+    } else {
+        &["-a", "--reflink=auto"]
+    };
+    let mut output = copy(flags)?;
+    if !output.status.success() && cfg!(target_os = "macos") {
+        // Not a disk that can share data: a plain copy.
+        let _ = std::fs::remove_dir_all(to);
+        output = copy(&["-a"])?;
+    }
+    ensure!(
+        output.status.success(),
+        "could not copy {} to {}: {}",
+        from.display(),
+        to.display(),
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    Ok(())
 }
 
 impl Drop for Checkout {

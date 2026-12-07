@@ -7,6 +7,7 @@ const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--mode
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff study <study.toml>\n       \
+                     bluff report <study.toml>\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
                      [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
                      bluff summary <batch-folder>\n       \
@@ -23,6 +24,8 @@ pub enum Command {
     Compare(CompareArgs),
     /// Run the comparison a study file describes.
     Study(PathBuf),
+    /// Print the comparison, the failure reasons and the power check of a finished study.
+    Report(PathBuf),
     /// Find the commits of a repo that could become tasks.
     Mine(MineArgs),
     /// Print the summary of the runs saved in this folder.
@@ -103,6 +106,10 @@ pub fn parse(args: &[String]) -> Result<Command> {
     if args.first().map(String::as_str) == Some("study") {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
         return Ok(Command::Study(args[1].clone().into()));
+    }
+    if args.first().map(String::as_str) == Some("report") {
+        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
+        return Ok(Command::Report(args[1].clone().into()));
     }
     if args.first().map(String::as_str) == Some("trace") {
         ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");

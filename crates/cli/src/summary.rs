@@ -220,6 +220,13 @@ const SEED: u64 = 1;
 /// than they promise (see `crates/evalstats/examples/coverage-results.txt`).
 const FEWEST_TASKS: usize = 10;
 
+/// How many of the runs passed, and how many count: an infra error says
+/// nothing about the agent, so it is not counted.
+pub fn pass_counts(results: &[TrialResult]) -> (u64, u64) {
+    let counts = Counts::of(results);
+    (counts.passes, counts.counted())
+}
+
 /// One task's runs under the two configs.
 pub struct TaskRuns<'a> {
     pub id: &'a str,

@@ -555,10 +555,15 @@ mod tests {
         task.repo = source.to_string();
 
         let outcome = |agent: fn(&std::path::Path)| {
-            crate::trial::attempt(&task, LIMIT, &mut false, |work| {
-                agent(work);
-                Ok(AgentEnd::Finished)
-            })
+            crate::trial::attempt(
+                &task,
+                LIMIT,
+                &mut crate::trial::Session::default(),
+                |work| {
+                    agent(work);
+                    Ok(AgentEnd::Finished)
+                },
+            )
             .unwrap()
             .outcome
         };

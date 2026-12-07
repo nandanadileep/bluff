@@ -9,7 +9,8 @@ use anyhow::{Context, Result, bail, ensure};
 use bluff_core::{Config, Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
 
 use crate::args::{Args, CompareArgs};
-use crate::trial::{Graded, Timing};
+use crate::envcache::EnvCache;
+use crate::trial::{Graded, Session, Timing};
 use crate::{agent, awake, batch, load, shell, summary, trial};
 
 /// `bluff run`: one task under one config.
@@ -44,7 +45,7 @@ pub fn compare(args: &CompareArgs) -> Result<ExitCode> {
 }
 
 /// The tasks whose ids are in `only`, or every task when `only` is empty.
-fn select(mut tasks: Vec<Task>, only: &[String]) -> Result<Vec<Task>> {
+pub fn select(mut tasks: Vec<Task>, only: &[String]) -> Result<Vec<Task>> {
     if let Some(missing) = only
         .iter()
         .find(|id| !tasks.iter().any(|task| &task.id == *id))
@@ -56,6 +57,9 @@ fn select(mut tasks: Vec<Task>, only: &[String]) -> Result<Vec<Task>> {
     }
     Ok(tasks)
 }
+
+/// Where the built environments are kept, in the folder `bluff` runs in.
+const ENV_CACHE: &str = ".bluff-cache";
 
 /// Starts the batches. Exit code 1 means `bluff` was called wrongly, 2 that the
 /// batch broke, 3 that it stopped at the spending limit and 130 that Ctrl+C
@@ -120,31 +124,19 @@ fn batches(
                 .map_or("", |custom| &custom.command[0]),
         );
     }
-    let task_fingerprints: Vec<String> = tasks.iter().map(Task::fingerprint).collect();
-    let runner_fingerprints: Vec<String> = configs
-        .iter()
-        .map(|config| {
-            hash_hex(&format!(
-                "{}\ncommand limit {}s",
-                agent::settings_text(config),
-                command_limit.as_secs()
-            ))
-        })
-        .collect();
-    // One folder for each task and config, in the order task by task. The run
-    // number `index` below is `task * configs + config`.
-    let mut folders = Vec::new();
-    for (task, task_fingerprint) in tasks.iter().zip(&task_fingerprints) {
-        for (index, (config, runner_fingerprint)) in
-            configs.iter().zip(&runner_fingerprints).enumerate()
-        {
-            let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
-            let name = format!("{}-{}", task.id, config.id);
-            let folder = batch::folder_for(Path::new("results"), &name, &key, &versions[index]);
-            println!("{}: batch in {}", task.id, folder.display());
-            folders.push(folder);
-        }
+    let plan = Plan::new(tasks, configs, command_limit, &versions);
+    for (index, folder) in plan.folders.iter().enumerate() {
+        println!(
+            "{}: batch in {}",
+            tasks[index / configs.len()].id,
+            folder.display()
+        );
     }
+    let Plan {
+        task_fingerprints,
+        runner_fingerprints,
+        folders,
+    } = plan;
     let id = label(tasks);
     if let Some(max_usd) = max_usd {
         println!(
@@ -159,8 +151,13 @@ fn batches(
     });
 
     let folder_paths: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
-    // Each task's baseline check runs once in this command, not once per run.
-    let mut baseline_checked = vec![false; tasks.len()];
+    // Each task's baseline check runs once in this command, not once per run,
+    // and its built environments are kept for the runs after the first.
+    let cache = EnvCache::new(Path::new(ENV_CACHE))?;
+    let mut sessions: Vec<Session> = tasks
+        .iter()
+        .map(|_| Session::with_cache(cache.clone()))
+        .collect();
     let report = batch::run_many(&folder_paths, trials, limit, |index, run| {
         let (task, config) = (index / configs.len(), index % configs.len());
         let result = one_run(
@@ -172,7 +169,7 @@ fn batches(
             },
             command_limit,
             claude,
-            &mut baseline_checked[task],
+            &mut sessions[task],
             run,
         )?;
         // The folder is named after the agent's version. A run that says otherwise
@@ -255,6 +252,57 @@ fn batches(
     })
 }
 
+/// What a study's runs are saved under: the fingerprints of each task and of
+/// each config's setup, and one folder for each task and config in the order
+/// task by task, so the run number `index` is `task * configs + config`.
+pub struct Plan {
+    pub task_fingerprints: Vec<String>,
+    pub runner_fingerprints: Vec<String>,
+    pub folders: Vec<PathBuf>,
+}
+
+impl Plan {
+    /// `versions` is the version of each config's agent.
+    pub fn new(
+        tasks: &[Task],
+        configs: &[Config],
+        command_limit: Duration,
+        versions: &[String],
+    ) -> Plan {
+        let task_fingerprints: Vec<String> = tasks.iter().map(Task::fingerprint).collect();
+        let runner_fingerprints: Vec<String> = configs
+            .iter()
+            .map(|config| {
+                hash_hex(&format!(
+                    "{}\ncommand limit {}s",
+                    agent::settings_text(config),
+                    command_limit.as_secs()
+                ))
+            })
+            .collect();
+        let mut folders = Vec::new();
+        for (task, task_fingerprint) in tasks.iter().zip(&task_fingerprints) {
+            for (index, (config, runner_fingerprint)) in
+                configs.iter().zip(&runner_fingerprints).enumerate()
+            {
+                let key = hash_hex(&format!("{task_fingerprint}\n{runner_fingerprint}"));
+                let name = format!("{}-{}", task.id, config.id);
+                folders.push(batch::folder_for(
+                    Path::new("results"),
+                    &name,
+                    &key,
+                    &versions[index],
+                ));
+            }
+        }
+        Plan {
+            task_fingerprints,
+            runner_fingerprints,
+            folders,
+        }
+    }
+}
+
 /// What a saved result records about the task and the setup it ran under.
 #[derive(Clone, Copy)]
 struct Fingerprints<'a> {
@@ -270,7 +318,7 @@ fn one_run(
     fingerprints: Fingerprints,
     command_limit: Duration,
     claude: &Path,
-    baseline_checked: &mut bool,
+    session: &mut Session,
     folder: &Path,
 ) -> Result<Option<TrialResult>> {
     let trace = folder.join("trace.jsonl");
@@ -278,7 +326,7 @@ fn one_run(
     let started = Instant::now();
     let mut agent = None;
     let mut cost_usd = None;
-    let graded = trial::attempt(task, command_limit, baseline_checked, |work| {
+    let graded = trial::attempt(task, command_limit, session, |work| {
         let run = agent::run(claude, config, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;

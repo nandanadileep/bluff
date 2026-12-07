@@ -10,6 +10,8 @@ mod command;
 
 pub use command::show;
 
+use std::collections::BTreeMap;
+
 use bluff_core::{Outcome, TestGroup};
 
 use crate::retrieval::Retrieval;
@@ -94,6 +96,21 @@ pub fn classify(outcome: Option<&Outcome>, trace: &TraceSummary, found: &Retriev
     } else {
         Why::LookedButChangedOtherFiles
     }
+}
+
+/// How many runs got each reason, most common first.
+pub fn totals(reasons: &[Why]) -> String {
+    let mut counts: BTreeMap<Why, usize> = BTreeMap::new();
+    for why in reasons {
+        *counts.entry(*why).or_default() += 1;
+    }
+    let mut counts: Vec<(Why, usize)> = counts.into_iter().collect();
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut text = format!("{} runs:\n", reasons.len());
+    for (why, count) in counts {
+        text += &format!("  {count} {}\n", why.label());
+    }
+    text
 }
 
 #[cfg(test)]
@@ -182,6 +199,22 @@ mod tests {
         assert_eq!(
             classify(Some(&target), &done(), &found(1, 1, 0, false)),
             Why::ChangedTheRightFileStillFails
+        );
+    }
+
+    #[test]
+    fn the_totals_list_the_commonest_reason_first() {
+        let reasons = [
+            Why::Passed,
+            Why::NeverFoundTheFile,
+            Why::Passed,
+            Why::RanOutOfTurns,
+            Why::Passed,
+            Why::NeverFoundTheFile,
+        ];
+        assert_eq!(
+            totals(&reasons),
+            "6 runs:\n  3 passed\n  2 never found the right file\n  1 ran out of turns\n"
         );
     }
 }
