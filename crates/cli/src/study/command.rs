@@ -21,13 +21,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_example_study_loads_and_points_at_real_files() {
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../studies/example.toml");
-        let args = load(&example).unwrap();
-        assert!(args.first.is_file() && args.second.is_file());
-        let tasks = crate::load::tasks(&args.task, true).unwrap();
-        for id in &args.only {
-            assert!(tasks.iter().any(|task| &task.id == id), "{id}");
+    fn every_committed_study_loads_and_points_at_real_files() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../studies");
+        let mut checked = 0;
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let file = entry.unwrap().path();
+            let args = load(&file).unwrap();
+            assert!(args.first.is_file() && args.second.is_file(), "{file:?}");
+            let tasks = crate::load::tasks(&args.task, true).unwrap();
+            for id in &args.only {
+                assert!(tasks.iter().any(|task| &task.id == id), "{file:?}: {id}");
+            }
+            checked += 1;
         }
+        assert!(checked >= 2);
     }
 }

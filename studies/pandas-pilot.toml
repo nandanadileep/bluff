@@ -1,0 +1,39 @@
+# Pilot study, fixed before the first run.
+#
+# Question: do two whole setups differ on real pandas bugs, and how big is the
+# spread between tasks? The spread sizes the full study (`bluff power`).
+#
+#   first:  Claude Code (sandboxed) with claude-sonnet-5-5
+#   second: Command Code (NOT sandboxed) with deepseek/deepseek-v4.1-flash
+#
+# They differ in agent AND model, so a gap says "this setup beat that setup",
+# not "this agent beat that agent". Command Code runs with your environment and
+# network, which Claude Code's do not.
+#
+# Run from the repo root: bluff study studies/pandas-pilot.toml
+# Then: bluff report studies/pandas-pilot.toml
+
+tasks = "../tasks-mined"
+# The first 10 mined tasks by file name, after leaving out the 4 that the issue
+# check flagged as not bugs (1a487009, 5d60cda5, debd4a76, 7bea84d2).
+only = [
+    "pandas-0b07bb9a",
+    "pandas-0b99851b",
+    "pandas-176746ab",
+    "pandas-1a90ff8b",
+    "pandas-1fcc6c44",
+    "pandas-327a750b",
+    "pandas-50c774de",
+    "pandas-5339de05",
+    "pandas-5a96bfa5",
+    "pandas-626fd8b4",
+]
+
+first = "../configs/default.toml"
+second = "../configs/command-code.toml"
+
+# Runs per task and config.
+trials = 3
+# Claude Code is the only config with a known cost: 30 dollars is 30 runs at
+# the 1 dollar cap per run, and the pilot has 30 of them.
+max_usd = 30.0
