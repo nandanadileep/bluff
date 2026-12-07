@@ -1,0 +1,19 @@
+# An example study. Copy it, change it, and commit your copy BEFORE the first
+# run, so the settings are fixed before any result is seen.
+# Run it from the repo root: bluff study studies/example.toml
+# Paths are taken from this file's folder.
+
+# One task file, or a folder of them.
+tasks = "../tasks-mined"
+# Run only these tasks. Leave out to run every task in the folder.
+only = ["pandas-cce72e58", "pandas-b3fac8bb"]
+
+first = "../configs/default.toml"
+second = "../configs/command-code.toml"
+
+# Runs per task and config, counting runs saved earlier. There is no default.
+trials = 5
+# Stop starting runs once about this much is spent.
+max_usd = 40.0
+# How long one setup or test command may run, for repos that build slowly.
+command_limit_secs = 1800

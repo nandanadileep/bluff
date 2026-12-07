@@ -13,6 +13,7 @@ mod retrieval;
 mod run;
 mod runs;
 mod shell;
+mod study;
 mod summary;
 mod trace;
 mod trial;
@@ -26,6 +27,7 @@ fn main() -> Result<ExitCode> {
     match args::parse(&args)? {
         args::Command::Run(args) => run::run(&args),
         args::Command::Compare(args) => run::compare(&args),
+        args::Command::Study(path) => run::compare(&study::load(&path)?),
         args::Command::Mine(args) => mine::command::run(&args),
         args::Command::Summary(folder) => summary::show(&folder),
         args::Command::Power(args) => power::run(&args),

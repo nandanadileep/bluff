@@ -202,3 +202,10 @@ fn failure_reasons_come_from_the_summary_and_the_measure_only() {
     assert!(module_code("failure").len() >= 2);
     assert_feature_is_isolated("failure", &["trace", "retrieval"]);
 }
+
+/// A study file is read into the comparison's arguments and does nothing else.
+#[test]
+fn a_study_file_only_becomes_comparison_arguments() {
+    assert!(module_code("study").len() >= 2);
+    assert_feature_is_isolated("study", &["args"]);
+}

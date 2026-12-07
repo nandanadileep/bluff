@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use bluff_core::{Config, Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
 
 use crate::args::{Args, CompareArgs};
@@ -38,8 +38,23 @@ pub fn compare(args: &CompareArgs) -> Result<ExitCode> {
         first.id
     );
     let limit = shell::command_limit(args.command_limit_secs);
-    let tasks = load::tasks(&args.task, true)?;
+    let tasks = select(load::tasks(&args.task, true)?, &args.only)
+        .with_context(|| format!("in {}", args.task.display()))?;
     execute(&tasks, &[first, second], args.trials, args.max_usd, limit)
+}
+
+/// The tasks whose ids are in `only`, or every task when `only` is empty.
+fn select(mut tasks: Vec<Task>, only: &[String]) -> Result<Vec<Task>> {
+    if let Some(missing) = only
+        .iter()
+        .find(|id| !tasks.iter().any(|task| &task.id == *id))
+    {
+        bail!("the study names task `{missing}`, which is not there");
+    }
+    if !only.is_empty() {
+        tasks.retain(|task| only.contains(&task.id));
+    }
+    Ok(tasks)
 }
 
 /// Starts the batches. Exit code 1 means `bluff` was called wrongly, 2 that the
@@ -356,5 +371,44 @@ fn describe(result: &TrialResult) {
             println!("{id}: Fail, the {group} tests did not pass");
         }
         verdict => println!("{id}: {verdict:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tasks(ids: &[&str]) -> Vec<Task> {
+        ids.iter()
+            .map(|id| Task {
+                id: id.to_string(),
+                repo: String::new(),
+                base_commit: String::new(),
+                instruction: String::new(),
+                setup_command: String::new(),
+                fail_to_pass: String::new(),
+                pass_to_pass: String::new(),
+                protected_paths: Vec::new(),
+                test_commit: None,
+                fix_files: Vec::new(),
+                timeout_secs: 1,
+            })
+            .collect()
+    }
+
+    fn ids(tasks: &[Task]) -> Vec<&str> {
+        tasks.iter().map(|task| task.id.as_str()).collect()
+    }
+
+    #[test]
+    fn a_study_runs_the_tasks_it_names_and_refuses_one_that_is_not_there() {
+        let all = ["a", "b", "c"];
+        let only =
+            |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+        let kept = select(tasks(&all), &only(&["c", "a"])).unwrap();
+        // The folder's order stays, so the output order does not depend on the study.
+        assert_eq!(ids(&kept), ["a", "c"]);
+        assert_eq!(ids(&select(tasks(&all), &[]).unwrap()), all);
+        assert!(select(tasks(&all), &only(&["a", "zzz"])).is_err());
     }
 }
