@@ -7,8 +7,6 @@ use bluff_core::TrialResult;
 /// Writes `result.json` into `folder`. The file appears complete or not at all,
 /// and an existing one is never replaced.
 pub fn save(result: &TrialResult, folder: &Path) -> Result<PathBuf> {
-    // A run that broke early has no folder yet.
-    std::fs::create_dir_all(folder).context("could not create the results folder")?;
     let path = folder.join("result.json");
     let mut file = tempfile::NamedTempFile::new_in(folder).context("could not write the result")?;
     serde_json::to_writer_pretty(&mut file, result)?;
@@ -30,7 +28,8 @@ mod tests {
     #[test]
     fn saves_the_whole_result_once() {
         let dir = TempDir::new().unwrap();
-        let folder = dir.path().join("results/run");
+        let folder = dir.path().join("run");
+        std::fs::create_dir(&folder).unwrap();
         let mut result = TrialResult {
             schema_version: SCHEMA_VERSION,
             task_id: "task".into(),

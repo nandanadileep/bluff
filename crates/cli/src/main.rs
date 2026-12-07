@@ -27,6 +27,10 @@ use anyhow::Result;
 fn main() -> Result<ExitCode> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args::parse(&args)? {
+        args::Command::Help => {
+            println!("{}", args::USAGE);
+            Ok(ExitCode::SUCCESS)
+        }
         args::Command::Run(args) => run::run(&args),
         args::Command::Compare(args) => run::compare(&args),
         args::Command::Report(path) => report::show(&path),

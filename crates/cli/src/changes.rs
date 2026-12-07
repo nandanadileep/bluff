@@ -31,11 +31,17 @@ pub fn check_protected_paths(checkout: &Checkout, protected: &[String]) -> Resul
 }
 
 /// Copies what the agent changed in `work` into `clean`, except protected files.
-/// Returns the protected files the agent changed.
+/// Returns the protected files the agent changed since `base`, the commit it
+/// started from. `clean` may have newer tests on top, which are not its changes.
 ///
 /// Nothing in `work` is trusted, including its git data and ignore rules.
 /// `clean` must have run setup already. `work` is modified.
-pub fn transfer(work: &Path, clean: &Checkout, protected: &[String]) -> Result<Vec<String>> {
+pub fn transfer(
+    work: &Path,
+    clean: &Checkout,
+    protected: &[String],
+    base: &str,
+) -> Result<Vec<String>> {
     // git would fail on a locked file, and the run would be dropped as our error.
     unlock(work).context("could not read the agent's files")?;
     restore_git_rules(work, clean.path()).context("could not reset the agent's git rules")?;
@@ -68,7 +74,7 @@ pub fn transfer(work: &Path, clean: &Checkout, protected: &[String]) -> Result<V
             "--cached",
             "--name-only",
             "--no-renames",
-            "HEAD",
+            base,
             "--",
         ])
         .args(pathspecs(protected)))?;
@@ -93,6 +99,10 @@ pub fn patch(clean: &Checkout) -> Result<String> {
         "--cached",
         "--no-renames",
         "--no-color",
+        // Your own git settings must not change the format, which is read back later.
+        "--no-ext-diff",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
         "HEAD",
     ]))?;
     if text.len() > PATCH_LIMIT {

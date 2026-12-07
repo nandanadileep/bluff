@@ -50,10 +50,15 @@ pub fn find(path: &Path) -> Result<Vec<(String, PathBuf)>> {
     Ok(runs)
 }
 
+/// The trace's text. An agent that was killed can leave half a character.
+pub fn text_of(trace: &Path) -> Result<String> {
+    let bytes =
+        std::fs::read(trace).with_context(|| format!("could not read {}", trace.display()))?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 fn read(trace: &Path) -> Result<TraceSummary> {
-    let text = std::fs::read_to_string(trace)
-        .with_context(|| format!("could not read {}", trace.display()))?;
-    summarize(&text).with_context(|| {
+    summarize(&text_of(trace)?).with_context(|| {
         format!(
             "{} is not a trace in a format bluff knows (Claude Code or Command Code)",
             trace.display()

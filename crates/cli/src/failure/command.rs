@@ -3,21 +3,14 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::{classify, totals};
 use crate::retrieval::measure;
 use crate::{load, runs};
 
 pub fn show(task: &Path, folder: &Path) -> Result<ExitCode> {
-    let task = load::tasks(task, false)?.remove(0);
-    if task.fix_files.is_empty() {
-        bail!(
-            "task {} has no fix_files: it was written before they were recorded, \
-             and a task written by hand has to list them",
-            task.id
-        );
-    }
+    let task = load::task_with_fix_files(task)?;
     let mut reasons = Vec::new();
     for run in runs::load(folder)? {
         let found = measure(&task.fix_files, &run.trace, run.patch.as_deref());

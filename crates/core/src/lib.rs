@@ -34,8 +34,8 @@ pub struct Config {
     /// the task, so the task stays the same.
     #[serde(default)]
     pub append_system_prompt: Option<String>,
-    /// Runs another agent in place of Claude Code, without a sandbox. Its command
-    /// receives `model` where it says `{model}`.
+    /// Runs another agent in place of Claude Code: directly on this machine, or in
+    /// a Docker container when `container` is set.
     #[serde(default)]
     pub custom_agent: Option<CustomAgent>,
 }
@@ -49,12 +49,18 @@ pub struct CustomAgent {
     /// `{instruction}`, the instruction goes in on stdin.
     pub command: Vec<String>,
     /// Prints the agent's version, on its last line. Results made by different
-    /// versions are never pooled, so the version must be known.
+    /// versions are never pooled, so the version must be known. With a
+    /// `container` it runs inside the image.
     pub version_command: Vec<String>,
     /// Exit codes that mean the agent stopped by itself and its work can be
     /// tested. Any other code is a crash.
     #[serde(default = "zero")]
     pub finished_exit_codes: Vec<i32>,
+    /// Exit codes that mean the agent could not do its work for a reason outside
+    /// it, such as a failed login, no credits or a service that is down. Such a
+    /// run is an infra error and is never counted against the agent.
+    #[serde(default)]
+    pub infra_exit_codes: Vec<i32>,
     /// Runs the agent in a Docker container instead of on this machine.
     #[serde(default)]
     pub container: Option<Container>,
@@ -127,6 +133,13 @@ impl Config {
                 !custom.finished_exit_codes.is_empty(),
                 "custom_agent.finished_exit_codes is empty: leave it out for the default of 0"
             );
+            ensure!(
+                !custom
+                    .infra_exit_codes
+                    .iter()
+                    .any(|code| custom.finished_exit_codes.contains(code)),
+                "an exit code cannot be in both finished_exit_codes and infra_exit_codes"
+            );
             if let Some(container) = &custom.container {
                 ensure!(
                     !container.image.is_empty()
@@ -160,6 +173,12 @@ pub struct Task {
     /// Prepares a fresh checkout. If it fails, the result is an infra error.
     /// It runs before the agent's changes arrive, so test commands must build what they test.
     pub setup_command: String,
+    /// Whether one build by `setup_command` may be kept and copied for later runs.
+    /// Only right when setup changes nothing outside the task's folder: a package
+    /// installed into a shared Python would keep pointing at another run's code.
+    /// It does not change what is measured, so it is not part of the fingerprint.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reuse_setup: bool,
     /// Tests the agent must fix: they fail before it and must pass after it.
     pub fail_to_pass: String,
     /// Tests the agent must not break: they pass before it and after it.
@@ -192,6 +211,7 @@ impl Task {
             base_commit,
             instruction,
             setup_command,
+            reuse_setup: _, // only saves time, see the field
             fail_to_pass,
             pass_to_pass,
             protected_paths,
@@ -361,6 +381,7 @@ mod tests {
             base_commit: "commit".into(),
             instruction: "instruction".into(),
             setup_command: "setup".into(),
+            reuse_setup: false,
             fail_to_pass: "fail".into(),
             pass_to_pass: "pass".into(),
             protected_paths: vec!["test.py".into()],
@@ -377,6 +398,7 @@ mod tests {
             command: command.iter().map(|word| word.to_string()).collect(),
             version_command: version.iter().map(|word| word.to_string()).collect(),
             finished_exit_codes: vec![0],
+            infra_exit_codes: Vec::new(),
             container: None,
         };
         let fine = Config {
@@ -422,6 +444,9 @@ mod tests {
             .finished_exit_codes
             .clear();
         assert!(no_codes.check().is_err());
+        let mut both = fine.clone();
+        both.custom_agent.as_mut().unwrap().infra_exit_codes = vec![0];
+        assert!(both.check().is_err());
 
         let change: [Edit<Config>; 7] = [
             |c| c.id = "".into(),
@@ -489,6 +514,7 @@ mod tests {
         moved.repo = "elsewhere".into();
         // Neither does the list of files the fix changed: it only feeds the analysis.
         moved.fix_files = vec!["pkg/a.py".into()];
+        moved.reuse_setup = true;
         assert_eq!(moved.fingerprint(), original);
     }
 

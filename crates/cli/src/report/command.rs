@@ -5,9 +5,9 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use bluff_core::TrialResult;
+use bluff_core::{TrialResult, check_can_pool};
 
-use super::{Findings, render};
+use super::{Findings, both_counted, render};
 use crate::failure::{Why, classify};
 use crate::retrieval::measure;
 use crate::run::{Plan, select};
@@ -34,11 +34,11 @@ pub fn show(study_file: &Path) -> Result<ExitCode> {
         .folders
         .iter()
         .map(|folder| {
-            if folder.exists() {
-                batch::load(folder)
-            } else {
-                Ok(Vec::new())
-            }
+            let results = batch::load(folder)?;
+            check_can_pool(&results).with_context(|| {
+                format!("the runs in {} do not belong together", folder.display())
+            })?;
+            Ok(results)
         })
         .collect::<Result<_>>()?;
     let short: Vec<String> = plan
@@ -52,7 +52,9 @@ pub fn show(study_file: &Path) -> Result<ExitCode> {
         .collect();
     if !short.is_empty() {
         bail!(
-            "the study is not finished, run `bluff study` again to continue. Runs saved so far:\n  {}",
+            "the study is not finished, or was run with another version of an agent (the version \
+             is at the end of each folder's name). To continue it, run `bluff study` again, which \
+             starts paid runs. Runs saved so far:\n  {}",
             short.join("\n  ")
         );
     }
@@ -93,13 +95,11 @@ pub fn show(study_file: &Path) -> Result<ExitCode> {
         }
     }
     let [first_reasons, second_reasons] = reasons;
-    let counts = |config: usize| -> Vec<(u64, u64)> {
+    let (first_counts, second_counts) = both_counted(
         saved
             .chunks(2)
-            .map(|pair| pass_counts(&pair[config]))
-            .filter(|&(_, counted)| counted > 0)
-            .collect()
-    };
+            .map(|pair| (pass_counts(&pair[0]), pass_counts(&pair[1]))),
+    );
     let findings = Findings {
         first_name: configs[0].id.clone(),
         second_name: configs[1].id.clone(),
@@ -109,8 +109,8 @@ pub fn show(study_file: &Path) -> Result<ExitCode> {
             (configs[1].id.clone(), second_reasons),
         ],
         notes,
-        first_counts: counts(0),
-        second_counts: counts(1),
+        first_counts,
+        second_counts,
     };
     print!("{}", render(&findings));
     Ok(ExitCode::SUCCESS)

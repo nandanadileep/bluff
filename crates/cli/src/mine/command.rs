@@ -11,15 +11,15 @@ pub fn run(args: &MineArgs) -> Result<ExitCode> {
     awake::keep_awake();
     shell::catch_interrupts()?;
     let (commits, mut funnel) = super::scan(&args.repo, args.scan, args.only.as_deref())?;
-    let (candidates, github) = if commits.is_empty() {
-        (Vec::new(), None)
+    let (owner, name) = super::issues::github_of(&args.repo)?;
+    let candidates = if commits.is_empty() {
+        Vec::new()
     } else {
-        let (owner, name) = super::issues::github_of(&args.repo)?;
         let gh = super::issues::Gh::new("gh", &owner, &name);
         // Answers are kept, so a run that stops starts again where it left off.
         let cache = Path::new("results/mine-cache").join(format!("{owner}-{name}.jsonl"));
         let gh = super::issues::Cached::new(gh, &cache)?;
-        (super::issues::attach(commits, &gh)?, Some((owner, name)))
+        super::issues::attach(commits, &gh)?
     };
     funnel.with_issue = candidates.len();
     // The commit's title says BUG, but the issue it closes can be a cleanup or docs.
@@ -54,6 +54,13 @@ pub fn run(args: &MineArgs) -> Result<ExitCode> {
     let runner = args.pytest.as_deref().unwrap_or(super::verify::PYTEST);
     let source = super::source_of(&args.repo);
     let out = args.out.as_deref().unwrap_or(Path::new("tasks-mined"));
+    let url = format!("https://github.com/{owner}/{name}");
+    let origin = super::write::Origin {
+        name: &name,
+        url: &url,
+        setup,
+        reuse_setup: args.reuse_setup,
+    };
     // Each task is written as soon as it passes, so a crash keeps what was found.
     let mut written = 0;
     let (verified, tried) = super::verify::verify_all(
@@ -64,16 +71,10 @@ pub fn run(args: &MineArgs) -> Result<ExitCode> {
         shell::command_limit(args.command_limit_secs),
         args.max_tasks,
         |task| {
-            let Some((owner, name)) = &github else {
-                return Ok(());
-            };
-            let url = format!("https://github.com/{owner}/{name}");
-            let files =
-                super::write::write_all(out, name, &url, setup, std::slice::from_ref(task))?;
-            for file in &files {
+            if let Some(file) = super::write::write(out, &origin, task)? {
                 println!("  wrote {}", file.display());
+                written += 1;
             }
-            written += files.len();
             Ok(())
         },
     )?;

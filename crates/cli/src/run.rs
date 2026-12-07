@@ -9,6 +9,7 @@ use anyhow::{Context, Result, bail, ensure};
 use bluff_core::{Config, Outcome, SCHEMA_VERSION, Task, TestGroup, TrialResult, hash_hex};
 
 use crate::args::{Args, CompareArgs};
+use crate::checkout::Busy;
 use crate::envcache::EnvCache;
 use crate::trial::{Graded, Session, Timing};
 use crate::{agent, awake, batch, load, shell, summary, trial};
@@ -57,9 +58,6 @@ pub fn select(mut tasks: Vec<Task>, only: &[String]) -> Result<Vec<Task>> {
     }
     Ok(tasks)
 }
-
-/// Where the built environments are kept, in the folder `bluff` runs in.
-const ENV_CACHE: &str = ".bluff-cache";
 
 /// Starts the batches. Exit code 1 means `bluff` was called wrongly, 2 that the
 /// batch broke, 3 that it stopped at the spending limit and 130 that Ctrl+C
@@ -140,10 +138,17 @@ fn batches(
     let id = label(tasks);
     if let Some(max_usd) = max_usd {
         println!(
-            "{id}: spending limit ${max_usd} for this command, checked between runs, \
-             so the last run can go over it by up to ${:.2}",
+            "{id}: spending limit ${max_usd} for this command, checked between runs. One Claude \
+             Code run stops itself at ${:.2}",
             agent::MAX_RUN_USD
         );
+        if configs.iter().any(|config| config.custom_agent.is_some()) {
+            println!(
+                "{id}: bluff cannot see what a custom agent spends or stop it, so each of its \
+                 runs counts as ${:.2}, whatever it really costs",
+                agent::MAX_RUN_USD
+            );
+        }
     }
     let limit = max_usd.map(|max_usd| batch::Limit {
         max_usd,
@@ -153,7 +158,7 @@ fn batches(
     let folder_paths: Vec<&Path> = folders.iter().map(PathBuf::as_path).collect();
     // Each task's baseline check runs once in this command, not once per run,
     // and its built environments are kept for the runs after the first.
-    let cache = EnvCache::new(Path::new(ENV_CACHE))?;
+    let cache = EnvCache::in_home()?;
     let mut sessions: Vec<Session> = tasks
         .iter()
         .map(|_| Session::with_cache(cache.clone()))
@@ -203,6 +208,15 @@ fn batches(
     if report.interrupted {
         println!("{id}: interrupted, run the same command to continue");
         return Ok(ExitCode::from(130));
+    }
+    if report.broken {
+        println!(
+            "{id}: stopped after {} infra errors in a row: the setup is broken, not the agent. \
+             These runs count as done, so after fixing the problem delete their run folders \
+             and run the command again",
+            batch::MAX_INFRA_ERRORS
+        );
+        return Ok(ExitCode::from(2));
     }
     if report.out_of_budget {
         println!("{id}: stopped at the spending limit, run the command again to continue");
@@ -326,21 +340,25 @@ fn one_run(
     let started = Instant::now();
     let mut agent = None;
     let mut cost_usd = None;
-    let graded = trial::attempt(task, command_limit, session, |work| {
+    let attempted = trial::attempt(task, command_limit, session, |work| {
         let run = agent::run(claude, config, &task.instruction, work, &trace, limit)?;
         agent = Some(run.info);
         cost_usd = run.cost_usd;
         Ok(run.end)
-    })
-    .unwrap_or_else(|error| Graded {
-        outcome: Outcome::InfraError {
-            reason: format!("{error:#}"),
-        },
-        protected_changes: Vec::new(),
-        patch: String::new(),
-        test_output: String::new(),
-        timing: Timing::default(),
     });
+    let graded = match attempted {
+        Ok(graded) => graded,
+        Err(error) if error.is::<Busy>() => return Err(error),
+        Err(error) => Graded {
+            outcome: Outcome::InfraError {
+                reason: format!("{error:#}"),
+            },
+            protected_changes: Vec::new(),
+            patch: String::new(),
+            test_output: String::new(),
+            timing: Timing::default(),
+        },
+    };
     // A run cut short by Ctrl+C says nothing about the agent.
     if shell::interrupted() {
         return Ok(None);
@@ -358,7 +376,9 @@ fn one_run(
         trace_path: trace.exists().then_some(trace),
     };
     describe(&result);
-    println!("{}: {}", result.task_id, describe_timing(&graded.timing));
+    if !matches!(result.outcome, Outcome::InfraError { .. }) {
+        println!("{}: {}", result.task_id, describe_timing(&graded.timing));
+    }
     save_evidence(&result, &graded.patch, &graded.test_output, folder);
     Ok(Some(result))
 }
@@ -385,8 +405,13 @@ fn save_evidence(result: &TrialResult, patch: &str, test_output: &str, folder: &
         Some((start, _)) => &test_output[start..],
         None => test_output,
     };
-    for (name, text) in [("patch.diff", patch), ("grade.log", tail)] {
-        if text.is_empty() {
+    // Tests that printed nothing still ran, and the file says so.
+    let tested = matches!(result.outcome, Outcome::Pass | Outcome::Fail { .. });
+    for (name, text, keep) in [
+        ("patch.diff", patch, !patch.is_empty()),
+        ("grade.log", tail, tested || !tail.is_empty()),
+    ] {
+        if !keep {
             continue;
         }
         match std::fs::write(folder.join(name), format!("{text}\n")) {
@@ -434,6 +459,7 @@ mod tests {
                 base_commit: String::new(),
                 instruction: String::new(),
                 setup_command: String::new(),
+                reuse_setup: false,
                 fail_to_pass: String::new(),
                 pass_to_pass: String::new(),
                 protected_paths: Vec::new(),

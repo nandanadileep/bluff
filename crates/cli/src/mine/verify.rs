@@ -1,6 +1,7 @@
 //! Runs a candidate's tests before and after the fix, the way SWE-bench does. A
 //! candidate is a task only if the fix's tests fail without the fix, pass with
-//! it, and give the same answer every time.
+//! it, and give the same answer every time, and if the real fix would pass when
+//! graded like an agent's work.
 
 use std::path::Path;
 use std::time::Duration;
@@ -8,7 +9,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use bluff_core::{Outcome, TestGroup};
 
-use super::{Candidate, Kind, kind};
+use super::{Candidate, Kind, belongs_to_tests, kind};
 use crate::checkout::{Checkout, git, run};
 use crate::shell;
 
@@ -77,12 +78,16 @@ pub struct Checked {
 pub enum Dropped {
     SetupFailed(String),
     NoTestFiles,
-    /// The tests fail even with the fix, so they cannot show a fix.
-    FixDoesNotPass,
+    /// The tests fail even with the fix, so they cannot show a fix. Holds the
+    /// last line they printed: a test runner that is not installed looks the same.
+    FixDoesNotPass(String),
     /// The tests pass without the fix, so there is nothing to solve.
     TestsAlreadyPass,
     /// The rest of the suite fails before the fix, so nothing can be protected.
-    SuiteBroken,
+    SuiteBroken(String),
+    /// The fix's source on its own, graded like an agent's work, does not pass. It
+    /// needs more than source changes, or breaks a test that it then removed.
+    FixFailsGrading,
     Flaky(&'static str),
     TimedOut,
 }
@@ -92,9 +97,14 @@ impl Dropped {
         match self {
             Dropped::SetupFailed(why) => format!("setup failed: {why}"),
             Dropped::NoTestFiles => "no test file that pytest would collect".into(),
-            Dropped::FixDoesNotPass => "its tests fail even with the fix".into(),
+            Dropped::FixDoesNotPass(why) => format!("its tests fail even with the fix: {why}"),
             Dropped::TestsAlreadyPass => "its tests pass without the fix".into(),
-            Dropped::SuiteBroken => "the rest of the test suite fails before the fix".into(),
+            Dropped::SuiteBroken(why) => {
+                format!("the rest of the test suite fails before the fix: {why}")
+            }
+            Dropped::FixFailsGrading => {
+                "the real fix would not pass when graded like an agent's work".into()
+            }
             Dropped::Flaky(when) => format!("flaky {when}"),
             Dropped::TimedOut => "a command ran past the time limit".into(),
         }
@@ -104,23 +114,28 @@ impl Dropped {
 #[derive(Debug, PartialEq)]
 enum Steady {
     Passes,
-    Fails,
+    /// With the last line the command printed.
+    Fails(String),
     Flaky,
     TimedOut,
 }
 
 fn repeat(command: &str, dir: &Path, limit: Duration) -> Result<Steady> {
     let (mut passes, mut fails) = (0, 0);
+    let mut last_line = String::new();
     for _ in 0..RUNS {
-        match shell::test(TestGroup::FailToPass, command, dir, limit)? {
-            Outcome::Pass => passes += 1,
-            Outcome::Fail { .. } => fails += 1,
+        match shell::test_logged(TestGroup::FailToPass, command, dir, limit)? {
+            (Outcome::Pass, _) => passes += 1,
+            (Outcome::Fail { .. }, output) => {
+                fails += 1;
+                last_line = output.lines().last().unwrap_or("no output").to_string();
+            }
             _ => return Ok(Steady::TimedOut),
         }
     }
     Ok(match (passes, fails) {
         (_, 0) => Steady::Passes,
-        (0, _) => Steady::Fails,
+        (0, _) => Steady::Fails(last_line),
         _ => Steady::Flaky,
     })
 }
@@ -160,6 +175,16 @@ fn set_up(checkout: &Checkout, setup: &str, limit: Duration) -> Result<Option<Dr
     }
 }
 
+/// Copies the file `path` from one checkout to the other.
+fn copy_file(from: &Path, to: &Path, path: &str) -> Result<()> {
+    let target = to.join(path);
+    if let Some(folder) = target.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::copy(from.join(path), &target).with_context(|| format!("could not copy {path}"))?;
+    Ok(())
+}
+
 /// Checks one candidate. An `Err` is a problem with the lookup or the machine,
 /// such as a failed download, and stops the whole run. `Ok(Err(..))` drops the candidate.
 pub fn verify(
@@ -169,16 +194,11 @@ pub fn verify(
     runner: &str,
     limit: Duration,
 ) -> Result<std::result::Result<Checked, Dropped>> {
-    macro_rules! drop_with {
-        ($reason:expr) => {
-            return Ok(Err($reason))
-        };
-    }
     let commit = &candidate.commit;
     let fix = Checkout::create(source, &commit.sha)
         .with_context(|| format!("could not fetch {}", commit.sha))?;
     if let Some(reason) = set_up(&fix, setup, limit)? {
-        drop_with!(reason);
+        return Ok(Err(reason));
     }
 
     let test_files: Vec<String> = commit
@@ -195,7 +215,7 @@ pub fn verify(
         })
         .collect();
     if collected.is_empty() {
-        drop_with!(Dropped::NoTestFiles);
+        return Ok(Err(Dropped::NoTestFiles));
     }
     let list = |words: Vec<String>| words.join(" ");
     let fail_to_pass = format!(
@@ -222,36 +242,55 @@ pub fn verify(
 
     match repeat(&fail_to_pass, fix.path(), limit)? {
         Steady::Passes => {}
-        Steady::Fails => drop_with!(Dropped::FixDoesNotPass),
-        Steady::Flaky => drop_with!(Dropped::Flaky("with the fix")),
-        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+        Steady::Fails(why) => return Ok(Err(Dropped::FixDoesNotPass(why))),
+        Steady::Flaky => return Ok(Err(Dropped::Flaky("with the fix"))),
+        Steady::TimedOut => return Ok(Err(Dropped::TimedOut)),
     }
 
     let before = Checkout::create(source, &commit.parent)
         .with_context(|| format!("could not fetch {}", commit.parent))?;
     if let Some(reason) = set_up(&before, setup, limit)? {
-        drop_with!(reason);
+        return Ok(Err(reason));
     }
-    // The fix's tests, on the code from before the fix.
-    for path in &test_files {
-        let to = before.path().join(path);
-        if let Some(folder) = to.parent() {
-            std::fs::create_dir_all(folder)?;
+    // The fix's tests and their data, on the code from before the fix. A test the
+    // fix deleted stays, as it does when an agent is graded.
+    let (with_tests, rest): (Vec<_>, Vec<_>) = commit
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .partition(|path| belongs_to_tests(path));
+    for path in with_tests {
+        if fix.path().join(path).is_file() {
+            copy_file(fix.path(), before.path(), path)?;
         }
-        std::fs::copy(fix.path().join(path), &to)
-            .with_context(|| format!("could not copy {path}"))?;
     }
     match repeat(&fail_to_pass, before.path(), limit)? {
-        Steady::Fails => {}
-        Steady::Passes => drop_with!(Dropped::TestsAlreadyPass),
-        Steady::Flaky => drop_with!(Dropped::Flaky("without the fix")),
-        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+        Steady::Fails(_) => {}
+        Steady::Passes => return Ok(Err(Dropped::TestsAlreadyPass)),
+        Steady::Flaky => return Ok(Err(Dropped::Flaky("without the fix"))),
+        Steady::TimedOut => return Ok(Err(Dropped::TimedOut)),
     }
     match repeat(&pass_to_pass, before.path(), limit)? {
         Steady::Passes => {}
-        Steady::Fails => drop_with!(Dropped::SuiteBroken),
-        Steady::Flaky => drop_with!(Dropped::Flaky("in the rest of the suite")),
-        Steady::TimedOut => drop_with!(Dropped::TimedOut),
+        Steady::Fails(why) => return Ok(Err(Dropped::SuiteBroken(why))),
+        Steady::Flaky => return Ok(Err(Dropped::Flaky("in the rest of the suite"))),
+        Steady::TimedOut => return Ok(Err(Dropped::TimedOut)),
+    }
+
+    // Last, the rest of the fix on top, which is what a perfect agent would do.
+    for path in rest {
+        if fix.path().join(path).is_file() {
+            copy_file(fix.path(), before.path(), path)?;
+        } else {
+            let _ = std::fs::remove_file(before.path().join(path));
+        }
+    }
+    for command in [&fail_to_pass, &pass_to_pass] {
+        match shell::test(TestGroup::FailToPass, command, before.path(), limit)? {
+            Outcome::Pass => {}
+            Outcome::Timeout => return Ok(Err(Dropped::TimedOut)),
+            _ => return Ok(Err(Dropped::FixFailsGrading)),
+        }
     }
 
     let diff = run(git()
@@ -261,6 +300,7 @@ pub fn verify(
             "diff",
             "-U0",
             "--no-renames",
+            "--no-ext-diff",
             &commit.parent,
             &commit.sha,
             "--",
@@ -512,13 +552,22 @@ done
         };
         // The tests need something the fix does not provide.
         let wrong = check(FAKE, BASE, &fix("expects value=3\n"), "true");
-        assert_eq!(wrong.err(), Some(Dropped::FixDoesNotPass));
+        assert!(matches!(wrong.err(), Some(Dropped::FixDoesNotPass(_))));
         // They already pass on the old code.
         let already = check(FAKE, BASE, &fix("expects value\n"), "true");
         assert_eq!(already.err(), Some(Dropped::TestsAlreadyPass));
         // The rest of the suite is broken before the fix.
         let broken = check(FAKE, &[("README", "")], &fix("expects value=2\n"), "true");
-        assert_eq!(broken.err(), Some(Dropped::SuiteBroken));
+        assert!(matches!(broken.err(), Some(Dropped::SuiteBroken(_))));
+        // An old test, which the fix contradicts and its commit removed, would
+        // fail every agent that gets it right.
+        let outdated = check(
+            "case \"$1\" in tests) grep -q value=1 pkg/a.py ;; *) grep -q value=2 pkg/a.py ;; esac",
+            BASE,
+            &fix("expects value=2\n"),
+            "true",
+        );
+        assert_eq!(outdated.err(), Some(Dropped::FixFailsGrading));
         // No file pytest would collect.
         let none = check(
             FAKE,

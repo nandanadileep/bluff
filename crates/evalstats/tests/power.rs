@@ -39,6 +39,8 @@ fn bad_inputs_give_none() {
     assert_eq!(paired_power(10, f64::NAN, 0.3, 0.05), None);
     assert_eq!(paired_power(10, 0.1, 0.3, 1.0), None);
     assert_eq!(tasks_needed(0.1, 0.3, 0.05, 1.0), None);
+    // A count far over what a u64 holds must not overflow.
+    assert_eq!(tasks_needed(1e-17, 0.3, 0.05, 0.8), None);
     assert_eq!(
         tasks_needed(1e-9, 1.0, 0.05, 0.8),
         None,

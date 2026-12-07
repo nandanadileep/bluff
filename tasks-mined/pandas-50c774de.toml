@@ -44,6 +44,7 @@ pandas 3.0.6, numpy 2.5.4, Python 3.14.4, Linux aarch64
 
 </details>"""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats/test_css.py' 'pandas/tests/io/formats/test_to_excel.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/io/formats' --ignore='pandas/tests/io/formats/test_css.py' --ignore='pandas/tests/io/formats/test_to_excel.py'"
 protected_paths = [

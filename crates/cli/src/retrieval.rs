@@ -30,6 +30,9 @@ pub struct Retrieval {
     /// Whether `edited` comes from the saved patch. If not, it is what the
     /// agent's edit tools touched, which misses edits made through the shell.
     pub from_patch: bool,
+    /// Whether the trace shows any tool call. Without one, a file in `missed` may
+    /// have been looked at all the same.
+    pub looks_known: bool,
 }
 
 impl Retrieval {
@@ -60,7 +63,6 @@ pub fn measure(fix_files: &[String], trace: &TraceSummary, patch: Option<&str>) 
         let seen = in_patch
             || by_tool
             || trace.files_read.contains(file)
-            || trace.files_edited.contains(file)
             || trace.commands.iter().any(|command| command.contains(file));
         if seen { &mut looked_at } else { &mut missed }.push(file.clone());
         if in_patch || (patch.is_none() && by_tool) {
@@ -77,6 +79,7 @@ pub fn measure(fix_files: &[String], trace: &TraceSummary, patch: Option<&str>) 
         edited,
         other_edits,
         from_patch: patch.is_some(),
+        looks_known: trace.total_tool_calls() > 0,
     }
 }
 
@@ -119,7 +122,7 @@ mod tests {
         .map(String::from)
         .to_vec();
         let run = trace(&[
-            r#"{"type":"assistant","message":{"id":"1","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/T/bluff-X/pkg/read.py"}},{"type":"tool_use","name":"Bash","input":{"command":"grep -n foo pkg/named.py"}}],"usage":{}}}"#,
+            r#"{"type":"assistant","message":{"id":"1","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/work/pkg/read.py"}},{"type":"tool_use","name":"Bash","input":{"command":"grep -n foo pkg/named.py"}}],"usage":{}}}"#,
         ]);
         let patch = "diff --git a/pkg/patched.py b/pkg/patched.py\n";
         let found = measure(&fix, &run, Some(patch));

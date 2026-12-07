@@ -2,6 +2,11 @@
 resolver = "3"
 members = ["crates/*"]
 
+[workspace.package]
+license = "MIT"
+rust-version = "1.89"
+repository = "https://github.com/nandanadileep/bluff"
+
 # One set of rules for every crate; each crate opts in with `[lints] workspace = true`.
 # `clippy.toml` holds the banned functions. Test code may unwrap (see there).
 [workspace.lints.clippy]

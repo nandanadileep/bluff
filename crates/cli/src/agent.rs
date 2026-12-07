@@ -3,7 +3,7 @@ use std::io::{Read, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command};
+use std::process::{Child, Command, ExitStatus};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,10 +79,11 @@ const ENVIRONMENT: &[(&str, &str)] = &[
 pub fn settings_text(config: &Config) -> String {
     if let Some(custom) = &config.custom_agent {
         return format!(
-            "custom agent\n{}\n{}\n{:?}\nmodel {}\ncontainer {:?}",
+            "custom agent\n{}\n{}\n{:?}\ninfra {:?}\nmodel {}\ncontainer {:?}",
             custom.command.join("\0"),
             custom.version_command.join("\0"),
             custom.finished_exit_codes,
+            custom.infra_exit_codes,
             config.model,
             custom.container
         );
@@ -183,16 +184,46 @@ pub fn reported_version(config: &Config, version: &str) -> String {
     }
 }
 
-/// The last line `version_command` prints. An agent may print a notice first, such as
-/// that it updated itself.
-fn custom_version(custom: &CustomAgent) -> Result<String> {
-    let program = &custom.version_command[0];
-    let output = Command::new(program)
-        .args(&custom.version_command[1..])
+/// The id of a Docker image, which changes whenever the image is rebuilt, while
+/// a name such as `agent:latest` stays. It fails when the image is not on this
+/// machine, so that a download never uses up the agent's time.
+fn image_id(image: &str) -> Result<String> {
+    let output = Command::new("docker")
+        .args(["image", "inspect", "--format", "{{.Id}}", image])
         .output()
-        .with_context(|| format!("could not start {program}"))?;
+        .context("could not start docker")?;
     if !output.status.success() {
-        bail!("{} failed", custom.version_command.join(" "));
+        bail!(
+            "docker cannot use the image {image}. Is Docker running, and is the image pulled \
+             or built? {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let id = String::from_utf8_lossy(&output.stdout);
+    Ok(id
+        .trim()
+        .trim_start_matches("sha256:")
+        .chars()
+        .take(12)
+        .collect())
+}
+
+/// The last line `version_command` prints. An agent may print a notice first, such as
+/// that it updated itself. In a container, the image's id is added.
+fn custom_version(custom: &CustomAgent) -> Result<String> {
+    let mut words = Vec::new();
+    let mut image = None;
+    if let Some(container) = &custom.container {
+        image = Some(image_id(&container.image)?);
+        words.extend(["docker", "run", "--rm", "--env=HOME=/tmp", &container.image]);
+    }
+    words.extend(custom.version_command.iter().map(String::as_str));
+    let output = Command::new(words[0])
+        .args(&words[1..])
+        .output()
+        .with_context(|| format!("could not start {}", words[0]))?;
+    if !output.status.success() {
+        bail!("{} failed", words.join(" "));
     }
     let text = String::from_utf8_lossy(&output.stdout);
     let line = text
@@ -214,9 +245,12 @@ fn custom_version(custom: &CustomAgent) -> Result<String> {
         .collect();
     let version = version.trim_matches('-').to_string();
     if version.is_empty() {
-        bail!("{} printed no version", custom.version_command.join(" "));
+        bail!("{} printed no version", words.join(" "));
     }
-    Ok(version)
+    Ok(match image {
+        Some(id) => format!("{version}-{id}"),
+        None => version,
+    })
 }
 
 /// Creates `trace` and the folder it is in. It fails if the file exists, so a
@@ -354,25 +388,21 @@ fn run_custom(
     }
     let mut child = command
         .spawn()
-        .with_context(|| format!("could not start {}", arguments[0]))?;
+        .with_context(|| format!("could not start {}", command.get_program().display()))?;
 
-    let finished = shell::wait(&mut child, limit);
+    let (finished, groups) = wait(&mut child, limit);
     if custom.container.is_some() {
         kill_container(&container_name);
     }
-    stop(&mut child)?;
+    stop(&mut child, groups)?;
     if shell::interrupted() {
         bail!("interrupted");
     }
+    let is_in =
+        |status: ExitStatus, codes: &[i32]| status.code().is_some_and(|code| codes.contains(&code));
     let end = match finished? {
         None => AgentEnd::TimedOut,
-        Some(status)
-            if status
-                .code()
-                .is_some_and(|code| custom.finished_exit_codes.contains(&code)) =>
-        {
-            AgentEnd::Finished
-        }
+        Some(status) if is_in(status, &custom.finished_exit_codes) => AgentEnd::Finished,
         Some(status) => {
             let printed = std::fs::read(trace)?;
             let printed = String::from_utf8_lossy(&printed);
@@ -384,9 +414,16 @@ fn run_custom(
                 .into_iter()
                 .rev()
                 .collect();
-            AgentEnd::Crashed {
-                stderr: format!("{status}\n{}", tail.trim()),
+            let stderr = format!("{status}\n{}", tail.trim());
+            if is_in(status, &custom.infra_exit_codes) {
+                bail!(
+                    "the agent could not work, and its exit code says it is not its fault: {stderr}"
+                );
             }
+            if custom.container.is_some() && is_in(status, &[DOCKER_FAILED]) {
+                bail!("docker could not run the container: {stderr}");
+            }
+            AgentEnd::Crashed { stderr }
         }
     };
     Ok(AgentRun {
@@ -398,6 +435,9 @@ fn run_custom(
         cost_usd: None,
     })
 }
+
+/// What `docker run` exits with when docker itself failed, not the program in it.
+const DOCKER_FAILED: i32 = 125;
 
 /// Where the instruction goes in a custom agent's command.
 const INSTRUCTION: &str = "{instruction}";
@@ -438,8 +478,8 @@ pub fn run(
         .spawn()
         .with_context(|| format!("could not start {}", program.display()))?;
 
-    let finished = shell::wait(&mut child, limit);
-    stop(&mut child)?;
+    let (finished, groups) = wait(&mut child, limit);
+    stop(&mut child, groups)?;
     if shell::interrupted() {
         bail!("interrupted");
     }
@@ -536,14 +576,36 @@ fn read_events(trace: &Path) -> Result<Vec<Value>> {
         .collect())
 }
 
-/// Stops the agent and the commands it started. Claude Code gives each command
-/// its own process group, so killing the agent's group alone would leave them.
-fn stop(child: &mut Child) -> Result<()> {
-    let mut groups = vec![Pid::from_child(child)];
-    if child.try_wait()?.is_none() {
-        // Look before stopping: once the agent exits, the link to its commands is gone.
-        groups.extend(descendant_groups(child.id()));
-        let _ = kill_process_group(groups[0], Signal::TERM);
+/// How often to look at what the agent has started.
+const WATCH_EVERY: Duration = Duration::from_millis(200);
+
+/// Waits like `shell::wait`, and also returns the process groups of the commands
+/// the agent started. They are collected while it runs, because once it exits
+/// nothing links a command it left in the background to it. One started in the
+/// last moment before it exits can still be missed.
+fn wait(child: &mut Child, limit: Duration) -> (Result<Option<ExitStatus>>, Vec<Pid>) {
+    let deadline = Instant::now() + limit;
+    let mut groups = Vec::new();
+    loop {
+        groups = descendant_groups(child.id(), &groups);
+        let left = deadline.saturating_duration_since(Instant::now());
+        let finished = shell::wait(child, left.min(WATCH_EVERY));
+        if !matches!(finished, Ok(None)) || shell::interrupted() || Instant::now() >= deadline {
+            return (finished, groups);
+        }
+    }
+}
+
+/// Stops the agent and the commands it started, whose process groups are
+/// `known`. Claude Code gives each command its own process group, so killing the
+/// agent's group alone would leave them.
+fn stop(child: &mut Child, known: Vec<Pid>) -> Result<()> {
+    let own = Pid::from_child(child);
+    let running = child.try_wait()?.is_none();
+    let mut groups = vec![own];
+    groups.extend(descendant_groups(child.id(), &known));
+    if running {
+        let _ = kill_process_group(own, Signal::TERM);
         let deadline = Instant::now() + STOP_GRACE;
         while child.try_wait()?.is_none() && Instant::now() < deadline {
             thread::sleep(Duration::from_millis(20));
@@ -557,8 +619,10 @@ fn stop(child: &mut Child) -> Result<()> {
     Ok(())
 }
 
-/// The process groups of everything started by `root`, directly or indirectly.
-fn descendant_groups(root: u32) -> Vec<Pid> {
+/// The process groups of everything started by `root` or by a group in `known`,
+/// directly or indirectly. A known group with nothing left in it is dropped, so
+/// that a group number the system gives to another program later is never killed.
+fn descendant_groups(root: u32, known: &[Pid]) -> Vec<Pid> {
     let Ok(output) = Command::new("ps")
         .args(["-axo", "pid=,ppid=,pgid="])
         .output()
@@ -575,16 +639,24 @@ fn descendant_groups(root: u32) -> Vec<Pid> {
 
     let mut family = vec![root as i32];
     let mut groups = Vec::new();
+    for &[pid, _, pgid] in &table {
+        if let Some(group) = Pid::from_raw(pgid).filter(|group| known.contains(group)) {
+            family.push(pid);
+            groups.push(group);
+        }
+    }
     let mut next = 0;
     while let Some(&parent) = family.get(next) {
         for &[pid, ppid, pgid] in &table {
-            if ppid == parent {
+            if ppid == parent && !family.contains(&pid) {
                 family.push(pid);
                 groups.extend(Pid::from_raw(pgid));
             }
         }
         next += 1;
     }
+    groups.sort_unstable_by_key(|group| group.as_raw_nonzero());
+    groups.dedup();
     groups
 }
 
@@ -821,6 +893,19 @@ mod tests {
         assert!(test_kill_process(command).is_err(), "the command survived");
     }
 
+    #[test]
+    fn a_command_left_in_the_background_does_not_outlive_a_finished_agent() {
+        // Its own process group, and the agent exits by itself.
+        let script = format!(
+            "set -m; echo '{INIT}'; (sleep 3; touch late) & sleep 1
+             echo '{{\"type\":\"result\",\"subtype\":\"success\"}}'"
+        );
+        let (dir, run) = run_fake(&script, Duration::from_secs(20));
+        assert!(matches!(run.unwrap().end, AgentEnd::Finished));
+        thread::sleep(Duration::from_secs(3));
+        assert!(!dir.path().join("late").exists());
+    }
+
     /// A config whose agent is the shell script `script`, which gets the instruction
     /// as its first argument, or on stdin when `in_arguments` is false.
     fn custom(script: &str, in_arguments: bool, codes: &[i32]) -> Config {
@@ -836,6 +921,7 @@ mod tests {
                 // An update notice first, as Command Code prints one.
                 version_command: words(&["sh", "-c", "echo Updated 1 to 2; echo '1.2.3 beta'"]),
                 finished_exit_codes: codes.to_vec(),
+                infra_exit_codes: vec![5],
                 container: None,
             }),
             ..Config::default()
@@ -962,6 +1048,10 @@ mod tests {
         let crashed = end("echo boom >&2; exit 3", &[0, 8]);
         assert!(matches!(crashed, AgentEnd::Crashed { stderr } if stderr.contains("boom")));
         assert!(matches!(end("exit 8", &[0]), AgentEnd::Crashed { .. }));
+        // Out of credits, say: an error on our side, not the agent's failure.
+        let broke = custom("echo no credits; exit 5", true, &[0]);
+        let error = run_custom_agent(&broke, "x", Duration::from_secs(10)).1;
+        assert!(error.unwrap_err().to_string().contains("no credits"));
         let late = custom("sleep 30", true, &[0]);
         let slow = run_custom_agent(&late, "x", Duration::from_millis(300))
             .1
@@ -1005,6 +1095,7 @@ mod tests {
             edit(|c| c.command.push("--yolo".into())),
             edit(|c| c.version_command.push("--x".into())),
             edit(|c| c.finished_exit_codes.push(8)),
+            edit(|c| c.infra_exit_codes.push(8)),
             // The model fills `{model}`, so it is part of what was measured.
             settings_text(&Config {
                 model: "other-model".into(),

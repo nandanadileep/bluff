@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use bluff_core::{Task, check_id};
 
 use super::verify::Verified;
-use super::{Kind, kind};
+use super::{Kind, TEST_FOLDERS, kind};
 
 /// How long the agent gets for one run of a mined task.
 const TIMEOUT_SECS: u64 = 900;
@@ -53,6 +53,8 @@ fn protected_paths(verified: &Verified) -> Vec<String> {
         .map(|path| literal_glob(path))
         .collect();
     paths.extend(["**/test_*.py", "**/*_test.py", "**/conftest.py"].map(String::from));
+    // Helpers and data that the tests use.
+    paths.extend(TEST_FOLDERS.map(|folder| format!("**/{folder}/**")));
     paths.extend(
         TEST_SETTINGS
             .iter()
@@ -62,21 +64,31 @@ fn protected_paths(verified: &Verified) -> Vec<String> {
     paths
 }
 
-/// `name` is the repo's name, `url` where git fetches it from.
-fn task_for(name: &str, url: &str, setup: &str, verified: &Verified) -> Task {
+/// What the tasks of one repo share.
+pub struct Origin<'a> {
+    /// The repo's name.
+    pub name: &'a str,
+    /// Where git fetches it from.
+    pub url: &'a str,
+    pub setup: &'a str,
+    pub reuse_setup: bool,
+}
+
+fn task_for(origin: &Origin, verified: &Verified) -> Task {
     let commit = &verified.candidate.commit;
     // Ids may not contain a dot, and two fixes of one issue must not share an id.
     let id = format!(
         "{}-{}",
-        name.to_lowercase().replace('.', "-"),
+        origin.name.to_lowercase().replace('.', "-"),
         &commit.sha[..8]
     );
     Task {
         id,
-        repo: url.to_string(),
+        repo: origin.url.to_string(),
         base_commit: commit.parent.clone(),
         instruction: verified.candidate.issue.instruction(),
-        setup_command: setup.to_string(),
+        setup_command: origin.setup.to_string(),
+        reuse_setup: origin.reuse_setup,
         fail_to_pass: verified.checked.fail_to_pass.clone(),
         pass_to_pass: verified.checked.pass_to_pass.clone(),
         protected_paths: protected_paths(verified),
@@ -103,30 +115,21 @@ fn render(url: &str, verified: &Verified, task: &Task) -> Result<String> {
     ))
 }
 
-/// Writes one file per task into `dir`. A file that is already there is kept,
-/// so a task that was measured keeps meaning the same thing. Returns the new files.
-pub fn write_all(
-    dir: &Path,
-    name: &str,
-    url: &str,
-    setup: &str,
-    verified: &[Verified],
-) -> Result<Vec<PathBuf>> {
+/// Writes the task's file into `dir` and returns its path. A file that is already
+/// there is kept, so a task that was measured keeps meaning the same thing, and
+/// the answer is `None`.
+pub fn write(dir: &Path, origin: &Origin, verified: &Verified) -> Result<Option<PathBuf>> {
     fs::create_dir_all(dir).with_context(|| format!("could not create {}", dir.display()))?;
-    let mut written = Vec::new();
-    for one in verified {
-        let task = task_for(name, url, setup, one);
-        check_id(&task.id, "task")?;
-        let path = dir.join(format!("{}.toml", task.id));
-        if path.exists() {
-            println!("  {} already exists, kept", path.display());
-            continue;
-        }
-        fs::write(&path, render(url, one, &task)?)
-            .with_context(|| format!("could not write {}", path.display()))?;
-        written.push(path);
+    let task = task_for(origin, verified);
+    check_id(&task.id, "task")?;
+    let path = dir.join(format!("{}.toml", task.id));
+    if path.exists() {
+        println!("  {} already exists, kept", path.display());
+        return Ok(None);
     }
-    Ok(written)
+    fs::write(&path, render(origin.url, verified, &task)?)
+        .with_context(|| format!("could not write {}", path.display()))?;
+    Ok(Some(path))
 }
 
 #[cfg(test)]
@@ -178,15 +181,17 @@ mod tests {
     #[test]
     fn a_written_task_reads_back_as_the_same_task() {
         let one = verified(&["pkg/a.py", "tests/test_[1].py", "pyproject.toml"]);
-        let task = task_for(
-            "My.Repo",
-            "https://github.com/o/My.Repo",
-            "pip install -e .",
-            &one,
-        );
+        let origin = Origin {
+            name: "My.Repo",
+            url: "https://github.com/o/My.Repo",
+            setup: "pip install -e .",
+            reuse_setup: true,
+        };
+        let task = task_for(&origin, &one);
         let text = render("https://github.com/o/My.Repo", &one, &task).unwrap();
         let back: Task = toml::from_str(&text).unwrap();
         assert_eq!(back.fingerprint(), task.fingerprint());
+        assert!(back.reuse_setup);
         assert_eq!(
             back.instruction,
             "avg crashes\n\nwith \"quotes\"\nand lines"
@@ -231,15 +236,19 @@ mod tests {
     #[test]
     fn a_task_file_that_exists_is_kept() {
         let dir = TempDir::new().unwrap();
-        let one = [verified(&["pkg/a.py"])];
-        let url = "https://github.com/o/n";
-        assert_eq!(write_all(dir.path(), "n", url, "a", &one).unwrap().len(), 1);
+        let one = verified(&["pkg/a.py"]);
+        let write_with = |setup| {
+            let origin = Origin {
+                name: "n",
+                url: "https://github.com/o/n",
+                setup,
+                reuse_setup: false,
+            };
+            write(dir.path(), &origin, &one).unwrap()
+        };
+        assert!(write_with("a").is_some());
         // The same commit mined again with another setup does not change the file.
-        assert!(
-            write_all(dir.path(), "n", url, "b", &one)
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(write_with("b"), None);
         let text = fs::read_to_string(dir.path().join("n-aaaaaaaa.toml")).unwrap();
         assert!(text.contains("setup_command = \"a\""));
     }

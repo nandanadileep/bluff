@@ -32,16 +32,16 @@ impl SavedRun {
     }
 }
 
-/// The runs at `path`: a trace file, a run folder, or a batch folder of runs.
+/// The runs at `path`: a trace file, a run folder, or a batch folder of runs. A
+/// trace that cannot be understood, such as a crash message, leaves what the
+/// agent did unknown and does not hide the other runs.
 pub fn load(path: &Path) -> Result<Vec<SavedRun>> {
     trace::find(path)?
         .into_iter()
         .map(|(name, trace_path)| {
             let folder = trace_path.parent().context("a trace has a folder")?;
-            let text = std::fs::read_to_string(&trace_path)
-                .with_context(|| format!("could not read {}", trace_path.display()))?;
-            let trace = trace::summarize(&text)
-                .with_context(|| format!("{} is not a known trace format", trace_path.display()))?;
+            let text = trace::text_of(&trace_path)?;
+            let trace = trace::summarize(&text).unwrap_or_else(TraceSummary::unknown);
             Ok(SavedRun {
                 name,
                 outcome: saved_outcome(folder),
@@ -87,6 +87,28 @@ mod tests {
             saved_patch(folder.path()).as_deref(),
             Some("diff --git a/x b/x\n")
         );
+    }
+
+    #[test]
+    fn a_trace_that_cannot_be_understood_does_not_hide_the_other_runs() {
+        let batch = tempfile::TempDir::new().unwrap();
+        for (name, trace) in [
+            ("run-01", &b"Error: not logged in\n"[..]),
+            // Cut in the middle of a character.
+            (
+                "run-02",
+                b"{\"type\":\"result\",\"subtype\":\"success\"}\n\xe2\x82",
+            ),
+        ] {
+            std::fs::create_dir(batch.path().join(name)).unwrap();
+            std::fs::write(batch.path().join(name).join("trace.jsonl"), trace).unwrap();
+        }
+        let formats: Vec<_> = load(batch.path())
+            .unwrap()
+            .iter()
+            .map(|run| run.trace.format)
+            .collect();
+        assert_eq!(formats, [trace::Format::Unknown, trace::Format::ClaudeCode]);
     }
 
     fn run_with(outcome: Option<Outcome>) -> SavedRun {

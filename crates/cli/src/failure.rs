@@ -35,6 +35,8 @@ pub enum Why {
     ChangedNothing,
     /// It changed files, none of them the ones the fix changed, and never looked at those.
     NeverFoundTheFile,
+    /// It changed only other files, and its log does not show what it looked at.
+    ChangedOtherFiles,
     /// It looked at the fix's files but changed only other files.
     LookedButChangedOtherFiles,
     /// It changed the same files the fix did, and the bug is still there.
@@ -56,6 +58,9 @@ impl Why {
             Why::RanOutOfTurns => "ran out of turns",
             Why::ChangedNothing => "kept no change",
             Why::NeverFoundTheFile => "never found the right file",
+            Why::ChangedOtherFiles => {
+                "changed other files, its log does not show what it looked at"
+            }
             Why::LookedButChangedOtherFiles => "looked at the right file but changed others",
             Why::ChangedTheRightFileStillFails => "changed the right file, the bug is still there",
             Why::CannotTell => "failed, but its changes were not saved",
@@ -91,10 +96,12 @@ pub fn classify(outcome: Option<&Outcome>, trace: &TraceSummary, found: &Retriev
             Why::CannotTell
         };
     }
-    if found.looked_at.is_empty() {
+    if !found.looked_at.is_empty() {
+        Why::LookedButChangedOtherFiles
+    } else if found.looks_known {
         Why::NeverFoundTheFile
     } else {
-        Why::LookedButChangedOtherFiles
+        Why::ChangedOtherFiles
     }
 }
 
@@ -135,6 +142,7 @@ mod tests {
             edited: names(edited, "e"),
             other_edits: names(other, "o"),
             from_patch,
+            looks_known: true,
         }
     }
 
@@ -181,6 +189,9 @@ mod tests {
         );
         assert_eq!(why(&done(), &found(1, 0, 0, true)), Why::ChangedNothing);
         assert_eq!(why(&done(), &found(0, 0, 2, true)), Why::NeverFoundTheFile);
+        let mut unknown = found(0, 0, 2, true);
+        unknown.looks_known = false;
+        assert_eq!(why(&done(), &unknown), Why::ChangedOtherFiles);
         assert_eq!(
             why(&done(), &found(1, 0, 2, true)),
             Why::LookedButChangedOtherFiles

@@ -29,6 +29,7 @@ When ignore_na is False (default), weights are based on absolute positions. For 
 
 Can you explain how 3.6666666666666665 is computed? Thank you."""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/window/test_ewm.py' 'pandas/tests/window/test_numba.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/window' --ignore='pandas/tests/window/test_ewm.py' --ignore='pandas/tests/window/test_numba.py'"
 protected_paths = [
@@ -47,6 +48,7 @@ protected_paths = [
 ]
 test_commit = "7bea84d26835bb98e828e054ea54df1febde92c0"
 fix_files = [
+    "pandas/_libs/window/aggregations.pyx",
     "pandas/core/window/ewm.py",
     "pandas/core/window/numba_.py",
 ]

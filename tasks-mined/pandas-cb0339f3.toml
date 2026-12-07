@@ -28,6 +28,7 @@ This should be a good first issue: change the default to `"s"` (and `default 'S'
 
 AI disclosure: investigated and drafted with Claude Code (`claude opus 5.5`)."""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/datetimes/methods/test_snap.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/datetimes/methods' --ignore='pandas/tests/indexes/datetimes/methods/test_snap.py'"
 protected_paths = [

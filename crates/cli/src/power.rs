@@ -61,6 +61,10 @@ pub fn parse(args: &[String]) -> Result<PowerArgs> {
         "give --effect, --tasks or both, {USAGE}"
     );
     let (alpha, power) = (alpha.unwrap_or(0.05), power.unwrap_or(0.8));
+    ensure!(
+        effect.is_none_or(|points| points <= 100.0),
+        "--effect is in percentage points, so it cannot be over 100"
+    );
     ensure!(alpha < 1.0, "--alpha must be between 0 and 1, like 0.05");
     ensure!(power < 1.0, "--power must be between 0 and 1, like 0.8");
     Ok(PowerArgs {
@@ -120,11 +124,19 @@ pub fn render(args: &PowerArgs) -> String {
         },
         (None, Some(tasks)) => {
             let smallest = detectable_effect(tasks, sd, alpha, power).unwrap_or(f64::NAN);
-            lines.push(format!(
-                "{tasks} tasks find a difference of {} or more with probability {:.0}%",
-                points(smallest),
-                100.0 * power
-            ));
+            lines.push(if smallest > 1.0 {
+                format!(
+                    "{tasks} tasks are too few to find any difference with probability {:.0}%: \
+                     even a gap of 100 points would be missed more often",
+                    100.0 * power
+                )
+            } else {
+                format!(
+                    "{tasks} tasks find a difference of {} or more with probability {:.0}%",
+                    points(smallest),
+                    100.0 * power
+                )
+            });
         }
         (None, None) => unreachable!("parse needs --effect or --tasks"),
     }
@@ -154,6 +166,7 @@ mod tests {
         assert!(args("power --sd 0 --effect 10").is_err());
         assert!(args("power --sd 30 --effect 10 --alpha 1").is_err());
         assert!(args("power --sd 30 --tasks 0").is_err());
+        assert!(args("power --sd 30 --effect 101").is_err());
     }
 
     #[test]
@@ -165,6 +178,9 @@ mod tests {
             smallest.contains("or more with probability 80%"),
             "{smallest}"
         );
+        // No two pass rates are more than 100 points apart.
+        let hopeless = render(&args("power --sd 60 --tasks 2").unwrap());
+        assert!(hopeless.contains("too few to find any"), "{hopeless}");
         let reached = render(&args("power --sd 100 --effect 50 --tasks 32").unwrap());
         assert!(reached.contains("with probability 8"), "{reached}");
     }

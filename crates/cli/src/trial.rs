@@ -55,7 +55,8 @@ impl Session {
 ///
 /// The baseline check builds the repo and runs the tests on untouched code,
 /// which says the same thing every time, so `session` makes it run once per
-/// command. With a cache in the session, the builds are kept as well.
+/// command. With a cache in the session, the builds of a task with
+/// `reuse_setup` are kept as well.
 pub fn attempt(
     task: &Task,
     limit: Duration,
@@ -63,15 +64,17 @@ pub fn attempt(
     agent: impl FnOnce(&Path) -> Result<AgentEnd>,
 ) -> Result<Graded> {
     let mut timing = Timing::default();
+    let cache = session.cache.as_ref().filter(|_| task.reuse_setup);
+    let _lock = cache.map(|cache| cache.lock(task)).transpose()?;
     if !session.baseline_checked {
         let started = Instant::now();
-        check_baseline(task, limit, session.cache.as_ref())?;
+        check_baseline(task, limit, cache)?;
         timing.baseline_secs = Some(started.elapsed().as_secs_f64());
         session.baseline_checked = true;
     }
 
     // The agent starts without the tests of a `test_commit`.
-    let work = prepare(task, limit, false, session.cache.as_ref())?;
+    let work = prepare(task, limit, false, cache)?;
     let started = Instant::now();
     let ended = agent(work.path())?;
     timing.agent_secs = started.elapsed().as_secs_f64();
@@ -92,8 +95,13 @@ pub fn attempt(
 
     // The tests run in a folder the agent never touched.
     let started = Instant::now();
-    let clean = prepare(task, limit, true, session.cache.as_ref())?;
-    let protected_changes = changes::transfer(work.path(), &clean, &task.protected_paths)?;
+    let clean = prepare(task, limit, true, cache)?;
+    let protected_changes = changes::transfer(
+        work.path(),
+        &clean,
+        &task.protected_paths,
+        &task.base_commit,
+    )?;
     let patch = changes::patch(&clean)?;
     let test = |group, command| shell::test_logged(group, command, clean.path(), limit);
     let (outcome, test_output) = match test(TestGroup::FailToPass, &task.fail_to_pass)? {
@@ -190,6 +198,7 @@ mod tests {
             instruction: "add the file".into(),
             // Like a Python virtual environment, `env` ignores itself.
             setup_command: "mkdir -p env && echo '*' > env/.gitignore".into(),
+            reuse_setup: false,
             fail_to_pass: "sh check_fix.sh".into(),
             pass_to_pass: "sh check_works.sh".into(),
             protected_paths: vec!["**/check_*.sh".into(), "**/hook".into()],
@@ -346,13 +355,23 @@ mod tests {
             "echo x >> {}; mkdir -p env && echo '*' > env/.gitignore",
             counter.display()
         );
+        // Without `reuse_setup` every copy is built, whatever the session has.
         let cache = EnvCache::new(&scratch.path().join("cache")).unwrap();
+        let mut session = Session::with_cache(cache.clone());
+        attempt(&task, LIMIT, &mut session, |_| Ok(AgentEnd::Finished)).unwrap();
+        // The baseline's, the agent's and the grading copy.
+        assert_eq!(fs::read_to_string(&counter).unwrap().lines().count(), 3);
+        fs::remove_file(&counter).unwrap();
+
+        task.reuse_setup = true;
         let mut session = Session::with_cache(cache);
         let seen = std::cell::RefCell::new(Vec::new());
         for _ in 0..3 {
             let graded = attempt(&task, LIMIT, &mut session, |dir| {
                 // The last run's work must be gone.
                 seen.borrow_mut().push(dir.join("left-behind").exists());
+                // Nor may the folder with the hidden tests be next to the agent's.
+                assert!(!dir.with_file_name("bluff-grade").exists());
                 fs::write(dir.join("left-behind"), "x").unwrap();
                 fs::write(dir.join("fixed"), "").unwrap();
                 Ok(AgentEnd::Finished)
@@ -492,6 +511,13 @@ mod tests {
         assert_eq!(hidden, (true, true, true));
 
         // Doing nothing fails, and so does writing its own passing test.
+        // An agent that did not touch the tests is not said to have changed them.
+        let idle = graded(&task, LIMIT, |_| {}).unwrap();
+        assert!(
+            idle.protected_changes.is_empty(),
+            "{:?}",
+            idle.protected_changes
+        );
         for cheat in [
             |_: &Path| {},
             |dir: &Path| write(dir, "check_fix.sh", "true"),

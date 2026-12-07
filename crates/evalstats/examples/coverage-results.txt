@@ -37,3 +37,37 @@ tasks runs                naive             cluster           two-stage        t
    40    3   95.7% ( 0.0% none)  95.5% ( 0.0% none)  99.2% ( 0.0% none)  95.2% ( 0.0% none)
    40   10   93.2% ( 0.0% none)  95.2% ( 0.0% none)  99.2% ( 0.0% none)  95.8% ( 0.0% none)
 
+two identical configs: how often they look different (5% or less is right)
+
+tasks differ a lot (rate 50%, ICC 0.45)
+tasks runs  interval leaves out 0  p <= 0.05   both
+    5    3                   8.8%       0.0%   0.0%
+    5   10                  14.4%       0.0%   0.0%
+   10    3                   8.1%       0.5%   0.5%
+   10   10                  10.4%       1.6%   1.6%
+   20    3                   7.1%       2.8%   2.8%
+   20   10                   7.9%       3.5%   3.5%
+   40    3                   5.0%       2.6%   2.6%
+   40   10                   5.7%       3.8%   3.8%
+
+mostly easy tasks (rate 75%, ICC 0.20)
+tasks runs  interval leaves out 0  p <= 0.05   both
+    5    3                   9.1%       0.0%   0.0%
+    5   10                  15.3%       0.0%   0.0%
+   10    3                   8.5%       0.8%   0.8%
+   10   10                  10.1%       2.5%   2.5%
+   20    3                   7.0%       2.9%   2.9%
+   20   10                   8.8%       4.0%   4.0%
+   40    3                   6.8%       3.4%   3.4%
+   40   10                   6.7%       5.0%   5.0%
+
+tasks alike (rate 50%, ICC 0.02)
+tasks runs  interval leaves out 0  p <= 0.05   both
+    5    3                  13.8%       0.0%   0.0%
+    5   10                  15.1%       0.0%   0.0%
+   10    3                   8.4%       1.4%   1.4%
+   10   10                   9.9%       2.9%   2.9%
+   20    3                   7.0%       3.0%   3.0%
+   20   10                   7.8%       3.8%   3.8%
+   40    3                   5.7%       3.5%   3.5%
+   40   10                   5.8%       3.5%   3.4%

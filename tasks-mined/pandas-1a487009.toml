@@ -19,6 +19,7 @@ that I think we should (with deprecation cycle) change to
 if not array_equivalent(x, y, strict=True):
 ```"""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes/test_missing.py' 'pandas/tests/util/test_assert_almost_equal.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/dtypes' 'pandas/tests/util' --ignore='pandas/tests/dtypes/test_missing.py' --ignore='pandas/tests/util/test_assert_almost_equal.py'"
 protected_paths = [
@@ -37,6 +38,7 @@ protected_paths = [
 ]
 test_commit = "1a487009e0d14b7b1cdbd15e01915319a5e25641"
 fix_files = [
+    "pandas/_libs/lib.pyx",
     "pandas/core/dtypes/missing.py",
 ]
 timeout_secs = 900

@@ -15,6 +15,9 @@ use crate::batch;
 /// How sure the interval says it is.
 const LEVEL: f64 = 0.95;
 
+/// A p-value above this is not enough to call a difference real.
+const ALPHA: f64 = 0.05;
+
 /// Prints the summary of the runs saved in `folder`. It runs nothing.
 pub fn show(folder: &Path) -> Result<ExitCode> {
     let results = batch::load(folder)?;
@@ -185,18 +188,34 @@ pub fn render_comparison(first: (&str, &[TrialResult]), second: (&str, &[TrialRe
         difference.method
     ));
     lines.push(format!(
-        "p-value (Fisher exact test, two-sided): {:.3}",
-        comparison.p_value
+        "p-value (Fisher exact test, two-sided): {}",
+        show_p_value(comparison.p_value)
     ));
-    lines.push(reading(low, high));
+    lines.push(reading(low, high, comparison.p_value));
     lines.push("This is one task. It says nothing about other tasks.".into());
     lines.join("\n") + "\n"
 }
 
-/// What an interval on the difference, in percentage points, means. It follows
-/// the interval, which says how big the gap may be.
-fn reading(low: f64, high: f64) -> String {
+fn show_p_value(p_value: f64) -> String {
+    if p_value < 0.001 {
+        "under 0.001".into()
+    } else {
+        format!("{p_value:.3}")
+    }
+}
+
+/// What an interval on the difference, in percentage points, and its p-value
+/// mean together. Calling a difference real takes both: with few tasks the
+/// bootstrap interval alone leaves out 0 too often when nothing differs (see
+/// `crates/evalstats/examples/coverage-results.txt`).
+fn reading(low: f64, high: f64, p_value: f64) -> String {
     if low > 0.0 || high < 0.0 {
+        if p_value > ALPHA {
+            return format!(
+                "reading: unclear. The interval leaves out 0, but the p-value is above {ALPHA}, \
+                 so luck could still explain the gap. Do not call this a real difference"
+            );
+        }
         format!(
             "reading: the interval leaves out 0, so the runs point to a real difference \
              of somewhere between {low:+.1} and {high:+.1} points"
@@ -329,10 +348,10 @@ pub fn render_suite_comparison(first_name: &str, second_name: &str, tasks: &[Tas
                 difference.method
             ));
             lines.push(format!(
-                "p-value (sign-flip permutation test over tasks): {:.3}",
-                comparison.p_value
+                "p-value (sign-flip permutation test over tasks): {}",
+                show_p_value(comparison.p_value)
             ));
-            lines.push(reading(low, high));
+            lines.push(reading(low, high, comparison.p_value));
         }
         None => lines.push(
             "no paired comparison: every task changed by the same amount, so there is \
@@ -360,11 +379,11 @@ pub fn render_suite_comparison(first_name: &str, second_name: &str, tasks: &[Tas
         if let Some(icc) = mean(&known) {
             lines.push(
                 if icc >= 0.3 {
-                    "ICC reading: tasks differ more than a task's runs do, so more tasks help \
-                     more than more runs"
+                    "ICC reading: much of the variation is tasks differing, so more tasks help \
+                     more than more runs of the same tasks"
                 } else if icc < 0.1 {
-                    "ICC reading: a task's runs vary more than tasks differ, so more runs \
-                     of the same tasks help"
+                    "ICC reading: little of the variation is tasks differing, so more runs of \
+                     the same tasks help about as much as more tasks"
                 } else {
                     "ICC reading: both matter, so add both tasks and runs"
                 }
@@ -388,13 +407,19 @@ pub fn render_suite_comparison(first_name: &str, second_name: &str, tasks: &[Tas
         ));
     }
 
-    // Flipping the sign of every task's difference is one of 2^tasks ways, and
-    // the real arrangement and its mirror image are the only two as extreme as
-    // each other when all tasks went the same way.
-    let smallest_p_value = 2.0 / 2f64.powi(rows.len() as i32);
-    if smallest_p_value > 0.05 {
+    // Each changed task's sign can be flipped, and at best only the real
+    // arrangement and its mirror image are as extreme. A task that did not
+    // change looks the same flipped, so it adds no evidence.
+    let changed = first
+        .iter()
+        .zip(&second)
+        .filter(|(a, b)| a.0 * b.1 != b.0 * a.1)
+        .count();
+    let smallest_p_value = 2.0 / 2f64.powi(changed as i32);
+    if changed > 0 && smallest_p_value > ALPHA {
         lines.push(format!(
-            "with {} tasks the smallest p-value this test can give is {smallest_p_value:.3}",
+            "with {changed} of {} tasks changed, the smallest p-value this test can give is \
+             {smallest_p_value:.3}",
             rows.len()
         ));
     }
@@ -512,6 +537,9 @@ mod tests {
             text.contains("smallest p-value this test can give is 0.125"),
             "{text}"
         );
+        // Every task got worse, so the interval leaves out 0, but 4 tasks are
+        // too few to rule out luck.
+        assert!(text.contains("reading: unclear"), "{text}");
         assert!(text.contains("ICC"), "{text}");
 
         // A task with no counted run under one config is named and left out,

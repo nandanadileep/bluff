@@ -1,15 +1,20 @@
 //! Keeps the built environment of a task between runs.
 //!
 //! Building a repo can take longer than the agent's whole run, and every run
-//! needs two fresh copies of it. The first run of a task builds each copy once
-//! and saves it. Every later run gets a copy of the saved one in seconds.
+//! needs two fresh copies of it. For a task with `reuse_setup`, the first run
+//! builds each copy once and saves it. Every later run gets a copy of the saved
+//! one in seconds.
 //!
 //! A built repo cannot be moved: a virtual environment and an editable install
 //! record absolute paths. So each copy has a fixed path, and a task has two:
 //! one for the agent, which has no tests, and one for grading, which has them.
-//! A run replaces whatever the last run left at that path, so nothing the agent
-//! did reaches the next run. The two paths are never in use by two runs at
-//! once, and a lock refuses a second `bluff` that tries.
+//! The folder is deleted when its run is done with it, so nothing the agent did
+//! reaches the next run, and the agent never finds a grading folder with the
+//! hidden tests next to its own. A lock held for the whole run refuses a second
+//! `bluff` on the same task.
+//!
+//! The cache is outside the folder `bluff` runs in, so the task files and the
+//! results of earlier runs are not a few folders up from the agent.
 //!
 //! What it does not do: it does not notice that the world changed. A cached
 //! environment keeps the package versions it was built with, which is what a
@@ -49,6 +54,16 @@ pub struct EnvCache {
 }
 
 impl EnvCache {
+    /// The cache in your home folder: `$XDG_CACHE_HOME/bluff` or `~/.cache/bluff`.
+    pub fn in_home() -> Result<EnvCache> {
+        let folder = |name| std::env::var_os(name).filter(|value| !value.is_empty());
+        let root = folder("XDG_CACHE_HOME")
+            .map(PathBuf::from)
+            .or_else(|| Some(PathBuf::from(folder("HOME")?).join(".cache")))
+            .context("HOME is not set, so there is no place to keep built environments")?;
+        EnvCache::new(&root.join("bluff"))
+    }
+
     /// The cache kept in the folder `root`, which is made when needed.
     pub fn new(root: &Path) -> Result<EnvCache> {
         // The agent sees absolute paths, and so must the saved environment.
@@ -57,8 +72,8 @@ impl EnvCache {
         Ok(EnvCache { root })
     }
 
-    /// A built checkout of the task for `slot`, from the cache when it has one.
-    pub fn checkout(&self, task: &Task, slot: Slot, limit: Duration) -> Result<Checkout> {
+    /// The folder of the task's environment, made when needed.
+    fn folder(&self, task: &Task) -> Result<PathBuf> {
         // The environment depends on exactly these. Change one and it is built again.
         let key = hash_hex(&format!(
             "{}\n{}\n{}",
@@ -67,8 +82,19 @@ impl EnvCache {
         let folder = self.root.join(&key[..16]);
         fs::create_dir_all(&folder)
             .with_context(|| format!("could not create {}", folder.display()))?;
-        let lock = Lock::acquire(&folder.join(format!("{}.lock", slot.name())))?;
+        Ok(folder)
+    }
 
+    /// Claims the task's environment. Taken before a run starts and held until it
+    /// is graded, so a conflict can never throw away an agent's paid work.
+    pub fn lock(&self, task: &Task) -> Result<Lock> {
+        Lock::acquire(&self.folder(task)?.join("lock"))
+    }
+
+    /// A built checkout of the task for `slot`, from the cache when it has one.
+    /// The caller holds the `lock`.
+    pub fn checkout(&self, task: &Task, slot: Slot, limit: Duration) -> Result<Checkout> {
+        let folder = self.folder(task)?;
         // `bluff-` in the name lets a trace's paths be compared between runs.
         let live = folder.join(format!("bluff-{}", slot.name()));
         let saved = folder.join(format!("{}-built", slot.name()));
@@ -79,10 +105,10 @@ impl EnvCache {
         }
         if saved.exists() {
             copy_tree(&saved, &live)?;
-            return Ok(Checkout::at(&live, lock));
+            return Ok(Checkout::at(&live));
         }
 
-        let checkout = Checkout::create_at(&live, &task.repo, &task.base_commit, lock)?;
+        let checkout = Checkout::create_at(&live, &task.repo, &task.base_commit)?;
         shell::setup(&task.setup_command, checkout.path(), limit)?;
         // Saved under another name and then renamed, so a stop halfway
         // never leaves a copy that looks complete.
@@ -115,6 +141,7 @@ mod tests {
             base_commit: commit(repo.path(), "base"),
             instruction: String::new(),
             setup_command: format!("echo x >> {}; pwd > built_at", counter.display()),
+            reuse_setup: true,
             fail_to_pass: "true".into(),
             pass_to_pass: "true".into(),
             protected_paths: Vec::new(),
@@ -143,6 +170,7 @@ mod tests {
         fs::write(path.join("junk"), "left by the agent").unwrap();
         fs::write(path.join("code.txt"), "changed\n").unwrap();
         drop(first);
+        assert!(!path.exists(), "nothing is left for another run to find");
 
         let second = cache.checkout(&task, Slot::Agent, LIMIT).unwrap();
         assert_eq!(setups(&counter), 1, "the saved copy was used");
@@ -177,37 +205,25 @@ mod tests {
     }
 
     #[test]
-    fn a_second_user_of_the_same_copy_is_refused() {
+    fn a_second_user_of_the_same_task_is_refused() {
         let repo = empty_repo();
         let scratch = TempDir::new().unwrap();
         let task = task(&repo, &scratch.path().join("count"));
         let cache = EnvCache::new(&scratch.path().join("cache")).unwrap();
-        let held = cache.checkout(&task, Slot::Agent, LIMIT).unwrap();
-        let refused = cache.checkout(&task, Slot::Agent, LIMIT).err().unwrap();
-        assert!(
-            format!("{refused:#}").contains("another bluff"),
-            "{refused:#}"
-        );
-        // The other slot is free.
-        cache.checkout(&task, Slot::Grade, LIMIT).unwrap();
+        let held = cache.lock(&task).unwrap();
+        let refused = cache.lock(&task).unwrap_err();
+        // The runner tells this apart from a broken task.
+        assert!(refused.is::<crate::checkout::Busy>(), "{refused:#}");
         drop(held);
-        let again = cache.checkout(&task, Slot::Agent, LIMIT).unwrap();
-        drop(again);
+        drop(cache.lock(&task).unwrap());
 
-        // A claim left by a program that died without letting go is taken over.
-        let folder = scratch
-            .path()
-            .join("cache")
-            .read_dir()
-            .unwrap()
-            .next()
-            .unwrap()
-            .unwrap();
-        fs::write(folder.path().join("agent.lock"), "4000000").unwrap();
-        cache.checkout(&task, Slot::Agent, LIMIT).unwrap();
-        // So is one that holds no pid at all.
-        fs::write(folder.path().join("agent.lock"), "").unwrap();
-        cache.checkout(&task, Slot::Agent, LIMIT).unwrap();
+        // A claim left by a program that died without letting go is taken over,
+        // and so is one that holds no pid at all.
+        let file = cache.folder(&task).unwrap().join("lock");
+        for stale in ["4000000", ""] {
+            fs::write(&file, stale).unwrap();
+            drop(cache.lock(&task).unwrap());
+        }
     }
 
     #[test]

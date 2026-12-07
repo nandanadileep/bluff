@@ -1,28 +1,25 @@
-use std::fs::OpenOptions;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::TempDir;
 
-/// A task's code at its base commit, in a temporary folder that is deleted on drop.
+/// A task's code at its base commit, in a folder that is deleted on drop.
 ///
 /// It holds the base commit and its ancestors only. Later commits may contain
 /// the solution, so they are never downloaded.
 pub struct Checkout {
     home: Home,
-    /// Held while this checkout is in use, for one that lives at a fixed path.
-    _lock: Option<Lock>,
 }
 
 /// Where a checkout lives.
 enum Home {
-    /// A new temporary folder, deleted on drop.
+    /// A new temporary folder.
     Temp(TempDir),
-    /// A folder at a fixed path, which the next user of the path replaces.
+    /// A folder at a fixed path.
     Fixed(PathBuf),
 }
 
@@ -62,8 +59,10 @@ fn is_network_error(message: &str) -> bool {
     .any(|marker| message.contains(marker))
 }
 
-/// Fetches one commit, trying again after a dropped connection.
-fn fetch(git_dir: &Path, repo: &str, commit: &str) -> Result<()> {
+/// Fetches one commit, with its ancestors or without, trying again after a
+/// dropped connection.
+fn fetch(git_dir: &Path, repo: &str, commit: &str, ancestors: bool) -> Result<()> {
+    let depth: &[&str] = if ancestors { &[] } else { &["--depth=1"] };
     let mut waits = FETCH_RETRY_WAITS.iter();
     loop {
         // `--git-dir` instead of `-C`, so a relative `repo` path still resolves from here.
@@ -71,7 +70,9 @@ fn fetch(git_dir: &Path, repo: &str, commit: &str) -> Result<()> {
         let result = run(git()
             .arg("--git-dir")
             .arg(git_dir)
-            .args(["fetch", "--quiet", "--no-tags", "--"])
+            .args(["fetch", "--quiet", "--no-tags"])
+            .args(depth)
+            .arg("--")
             .arg(repo)
             .arg(commit));
         match (result, waits.next()) {
@@ -95,25 +96,22 @@ impl Checkout {
         fill(dir.path(), repo, base_commit)?;
         Ok(Self {
             home: Home::Temp(dir),
-            _lock: None,
         })
     }
 
-    /// Like `create`, in the folder `path` that must not exist yet. The folder
-    /// stays when the checkout is dropped.
-    pub fn create_at(path: &Path, repo: &str, base_commit: &str, lock: Lock) -> Result<Self> {
+    /// Like `create`, in the folder `path` that must not exist yet.
+    pub fn create_at(path: &Path, repo: &str, base_commit: &str) -> Result<Self> {
         check_sha("base_commit", base_commit)?;
         std::fs::create_dir_all(path)
             .with_context(|| format!("could not create {}", path.display()))?;
         fill(path, repo, base_commit)?;
-        Ok(Self::at(path, lock))
+        Ok(Self::at(path))
     }
 
     /// A checkout that is already in `path`, such as a copy of one made earlier.
-    pub fn at(path: &Path, lock: Lock) -> Self {
+    pub fn at(path: &Path) -> Self {
         Self {
             home: Home::Fixed(path.to_path_buf()),
-            _lock: Some(lock),
         }
     }
 
@@ -128,12 +126,7 @@ impl Checkout {
             TempDir::with_prefix("bluff-tests-").context("could not create a temporary folder")?;
         let git_dir = staging.path().join(".git");
         run(git().args(["init", "--quiet"]).arg(staging.path()))?;
-        run(git()
-            .arg("--git-dir")
-            .arg(&git_dir)
-            .args(["fetch", "--quiet", "--no-tags", "--"])
-            .arg(repo)
-            .arg(test_commit))?;
+        fetch(&git_dir, repo, test_commit, false)?;
         let staging_git = || {
             let mut command = git();
             command.arg("--git-dir").arg(&git_dir);
@@ -144,24 +137,31 @@ impl Checkout {
         let listed = run(staging_git()
             .args(["ls-files", "-z", "--"])
             .args(crate::changes::pathspecs(patterns)))?;
-        let files: Vec<&str> = listed.split('\0').filter(|file| !file.is_empty()).collect();
         ensure!(
-            !files.is_empty(),
+            !listed.is_empty(),
             "test_commit has no file matching protected_paths"
         );
-        run(staging_git()
-            .arg("--work-tree")
-            .arg(self.path())
-            .args(["checkout-index", "--force", "--"])
-            .args(&files))?;
-        for file in files {
-            // `:(literal)` so that a file name is never read as a pattern.
-            run(git()
+        // The list goes in on stdin: a big repo has more test files than fit in
+        // a command's arguments.
+        run_with_input(
+            staging_git().arg("--work-tree").arg(self.path()).args([
+                "checkout-index",
+                "--force",
+                "-z",
+                "--stdin",
+            ]),
+            &listed,
+        )?;
+        // Literal, so that a file name is never read as a pattern.
+        run_with_input(
+            git()
+                .arg("--literal-pathspecs")
                 .arg("-C")
                 .arg(self.path())
-                .args(["add", "--force", "--"])
-                .arg(format!(":(literal){file}")))?;
-        }
+                .args(["add", "--force"])
+                .args(["--pathspec-from-file=-", "--pathspec-file-nul"]),
+            &listed,
+        )?;
         run(git()
             .arg("-C")
             .arg(self.path())
@@ -202,13 +202,35 @@ pub struct Lock {
     path: PathBuf,
 }
 
+/// Another `bluff` holds the lock. It says nothing about the task or the agent,
+/// so it must stop the command and never become a saved result.
+#[derive(Debug)]
+pub struct Busy(PathBuf);
+
+impl std::fmt::Display for Busy {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "another bluff is using the environment of this task. Wait for it, or run the \
+             tasks one command at a time. If none is running, delete {}",
+            self.0.display()
+        )
+    }
+}
+
+impl std::error::Error for Busy {}
+
 impl Lock {
     pub fn acquire(path: &Path) -> Result<Lock> {
+        let folder = path.parent().unwrap_or_else(|| Path::new("."));
         // One try after removing a claim that nobody holds any more.
         for _ in 0..2 {
-            match OpenOptions::new().write(true).create_new(true).open(path) {
-                Ok(mut file) => {
-                    write!(file, "{}", std::process::id())?;
+            // Written first and then given its name, so a claim always holds its pid.
+            let mut claim = tempfile::NamedTempFile::new_in(folder)
+                .with_context(|| format!("could not write in {}", folder.display()))?;
+            write!(claim, "{}", std::process::id())?;
+            match claim.persist_noclobber(path).map_err(|failed| failed.error) {
+                Ok(_) => {
                     return Ok(Lock {
                         path: path.to_path_buf(),
                     });
@@ -216,11 +238,7 @@ impl Lock {
                 Err(error) if error.kind() == ErrorKind::AlreadyExists => {
                     let text = std::fs::read_to_string(path).unwrap_or_default();
                     if text.trim().parse::<u32>().is_ok_and(is_running) {
-                        bail!(
-                            "another bluff is using the environment of this task ({}). \
-                             Wait for it, or run the tasks one command at a time",
-                            path.display()
-                        );
+                        return Err(Busy(path.to_path_buf()).into());
                     }
                     // Not a pid, or a program that is gone: the claim is stale.
                     let _ = std::fs::remove_file(path);
@@ -252,7 +270,7 @@ fn is_running(pid: u32) -> bool {
 fn fill(dir: &Path, repo: &str, base_commit: &str) -> Result<()> {
     let git_dir = dir.join(".git");
     run(git().args(["init", "--quiet"]).arg(dir))?;
-    fetch(&git_dir, repo, base_commit)?;
+    fetch(&git_dir, repo, base_commit, true)?;
     run(git()
         .arg("-C")
         .arg(dir)
@@ -299,6 +317,11 @@ impl Drop for Checkout {
     fn drop(&mut self) {
         // A folder the agent locked could not be deleted.
         let _ = unlock(self.path());
+        // A grading folder left behind would show the next agent the hidden
+        // tests and the last agent's work. A temporary folder deletes itself.
+        if let Home::Fixed(path) = &self.home {
+            let _ = std::fs::remove_dir_all(path);
+        }
     }
 }
 
@@ -334,7 +357,23 @@ pub fn git() -> Command {
 }
 
 pub fn run(command: &mut Command) -> Result<String> {
-    let output = command.output().context("could not start git")?;
+    finish(command.output().context("could not start git")?)
+}
+
+/// Like `run`, with `input` on the command's stdin.
+fn run_with_input(command: &mut Command, input: &str) -> Result<String> {
+    let mut file = tempfile::tempfile().context("could not create a temporary file")?;
+    file.write_all(input.as_bytes())?;
+    std::io::Seek::rewind(&mut file)?;
+    finish(
+        command
+            .stdin(Stdio::from(file))
+            .output()
+            .context("could not start git")?,
+    )
+}
+
+fn finish(output: std::process::Output) -> Result<String> {
     if !output.status.success() {
         bail!(
             "git failed: {}",

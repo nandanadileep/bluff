@@ -34,6 +34,7 @@ second = "../configs/command-code.toml"
 
 # Runs per task and config.
 trials = 3
-# Claude Code is the only config with a known cost: 30 dollars is 30 runs at
-# the 1 dollar cap per run, and the pilot has 30 of them.
+# The limit of one command. Claude Code reports what each run cost. Command Code
+# does not, so each of its 30 runs counts as 1 dollar. The command therefore stops
+# before all 60 runs are done; run it again to continue, with a new limit.
 max_usd = 30.0

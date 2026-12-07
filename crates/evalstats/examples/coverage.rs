@@ -10,11 +10,14 @@
 //! in difficulty, and each run passes with that rate. The true value is the mean
 //! of that distribution, a / (a + b), which is what a suite of tasks is a sample
 //! of. A 95% interval should contain it in about 95% of replications.
+//!
+//! A last table compares two configs that are really identical, and counts how
+//! often `compare_tasks` would make them look different.
 
 // A one-off experiment that may panic on bad input; it is not part of the library.
 #![allow(clippy::expect_used)]
 
-use evalstats::{TaskBootstrap, task_bootstrap};
+use evalstats::{TaskBootstrap, compare_tasks, task_bootstrap};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use statrs::distribution::{Beta, ContinuousCDF, StudentsT};
@@ -92,10 +95,7 @@ fn main() {
                     let counts: Vec<(u64, u64)> = (0..tasks)
                         .map(|_| {
                             let rate = beta.inverse_cdf(rng.random_range(0.0..1.0));
-                            let passes = (0..runs)
-                                .filter(|_| rng.random_range(0.0..1.0) < rate)
-                                .count() as u64;
-                            (passes, runs)
+                            run_task(&mut rng, rate, runs)
                         })
                         .collect();
                     let seed = replication as u64;
@@ -113,6 +113,67 @@ fn main() {
                     tallies[1].show(replications),
                     tallies[2].show(replications),
                     tallies[3].show(replications),
+                );
+            }
+        }
+        println!();
+    }
+    false_alarms(&scenarios, replications);
+}
+
+/// The `(passes, runs)` of a task whose true pass rate is `rate`.
+fn run_task(rng: &mut ChaCha8Rng, rate: f64, runs: u64) -> (u64, u64) {
+    let passes = (0..runs)
+        .filter(|_| rng.random_range(0.0..1.0) < rate)
+        .count() as u64;
+    (passes, runs)
+}
+
+/// How often two configs with the same true rate on every task look different:
+/// by the interval leaving out 0, by the p-value, and by both at once, which is
+/// what the cli asks for before it calls a difference real.
+fn false_alarms(scenarios: &[Scenario], replications: usize) {
+    println!("two identical configs: how often they look different (5% or less is right)\n");
+    for scenario in scenarios {
+        println!("{}", scenario.name);
+        println!(
+            "{:>5} {:>4}  {:>21} {:>10} {:>6}",
+            "tasks", "runs", "interval leaves out 0", "p <= 0.05", "both"
+        );
+        let beta = Beta::new(scenario.a, scenario.b).expect("valid Beta");
+        for tasks in [5, 10, 20, 40] {
+            for runs in [3u64, 10] {
+                let mut rng = ChaCha8Rng::seed_from_u64(1000 * tasks as u64 + runs);
+                let (mut by_interval, mut by_p_value, mut by_both) = (0, 0, 0);
+                for replication in 0..replications {
+                    let (first, second): (Vec<_>, Vec<_>) = (0..tasks)
+                        .map(|_| {
+                            let rate = beta.inverse_cdf(rng.random_range(0.0..1.0));
+                            (
+                                run_task(&mut rng, rate, runs),
+                                run_task(&mut rng, rate, runs),
+                            )
+                        })
+                        .unzip();
+                    let seed = replication as u64;
+                    // No comparison means no claim, so it is not a false alarm.
+                    let Some(result) = compare_tasks(&first, &second, RESAMPLES, seed, LEVEL)
+                    else {
+                        continue;
+                    };
+                    let (low, high) = result.difference.ci;
+                    let interval = low > 0.0 || high < 0.0;
+                    let p_value = result.p_value <= 1.0 - LEVEL;
+                    by_interval += usize::from(interval);
+                    by_p_value += usize::from(p_value);
+                    by_both += usize::from(interval && p_value);
+                }
+                let share = |count: usize| 100.0 * count as f64 / replications as f64;
+                println!(
+                    "{tasks:>5} {runs:>4}  {:>20.1}% {:>9.1}% {:>5.1}%",
+                    share(by_interval),
+                    share(by_p_value),
+                    share(by_both)
                 );
             }
         }

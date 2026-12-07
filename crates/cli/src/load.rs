@@ -37,6 +37,18 @@ pub fn tasks(path: &Path, allow_folder: bool) -> Result<Vec<Task>> {
     Ok(tasks)
 }
 
+/// The task at `path`, which must say what its real fix changed.
+pub fn task_with_fix_files(path: &Path) -> Result<Task> {
+    let task = task(path)?;
+    ensure!(
+        !task.fix_files.is_empty(),
+        "task {} has no fix_files, the source files its real fix changed. A task written by \
+         hand has to list them",
+        task.id
+    );
+    Ok(task)
+}
+
 fn task(path: &Path) -> Result<Task> {
     let task: Task = read_toml(path, "task")?;
     check_id(&task.id, "task")?;
@@ -68,18 +80,9 @@ mod tests {
     }
 
     #[test]
-    fn every_committed_task_file_loads_and_the_mined_ones_say_what_the_fix_changed() {
-        let written = tasks(&repo_folder("tasks"), true).unwrap();
-        assert!(!written.is_empty());
-        let mined = tasks(&repo_folder("tasks-mined"), true).unwrap();
-        assert!(mined.len() >= 30, "layer 4 needs 30 or more tasks");
-        for task in &mined {
+    fn every_committed_task_file_loads_and_says_what_the_fix_changed() {
+        for task in tasks(&repo_folder("tasks-mined"), true).unwrap() {
             assert!(!task.fix_files.is_empty(), "{} has no fix_files", task.id);
-            assert!(
-                task.fix_files.iter().all(|file| file.ends_with(".py")),
-                "{}",
-                task.id
-            );
         }
     }
 

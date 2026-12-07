@@ -142,6 +142,7 @@ psycopg2: 2.6.1 (dt dec pq3 ext lo64)
 Jinja2: None
 ```"""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/indexing/test_coercion.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/frame/indexing' --ignore='pandas/tests/frame/indexing/test_coercion.py'"
 protected_paths = [

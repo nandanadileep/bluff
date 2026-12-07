@@ -25,3 +25,6 @@ command = [
 version_command = ["command-code", "--version", "--no-auto-update"]
 # 8 is Command Code's exit code for reaching --max-turns. Its work can still be tested.
 finished_exit_codes = [0, 8]
+# Failed login, rate limit, no connection, server error, out of credits: not the
+# agent's fault, so such a run is an infra error and not a failure.
+infra_exit_codes = [3, 5, 6, 7, 10]

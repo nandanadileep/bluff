@@ -60,6 +60,10 @@ pub fn tasks_needed(effect: f64, sd: f64, alpha: f64, power: f64) -> Option<u64>
     let tasks = ((z(1.0 - alpha / 2.0) + z(power)) * sd / effect)
         .powi(2)
         .ceil();
+    // Checked before the cast and the loop: a huge count would overflow there.
+    if tasks > MAX_TASKS as f64 {
+        return None;
+    }
     // The float formula and `paired_power` can disagree in the last bit, so
     // step up until the power really is reached.
     let mut tasks = (tasks as u64).max(1);

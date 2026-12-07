@@ -5,7 +5,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use bluff_core::{TrialResult, check_can_pool};
+use bluff_core::{Outcome, TrialResult, check_can_pool};
 
 use crate::results;
 
@@ -31,8 +31,14 @@ pub struct ManyReport {
     pub already_saved: Vec<usize>,
     pub interrupted: bool,
     pub out_of_budget: bool,
+    /// Stopped after `MAX_INFRA_ERRORS` in a row, with runs still to do.
+    pub broken: bool,
     pub spent_usd: f64,
 }
+
+/// This many infra errors one after another mean that the setup is broken, such
+/// as a failed login, and that every further run would end the same way.
+pub const MAX_INFRA_ERRORS: usize = 3;
 
 /// Runs the task until every folder holds `trials` results, saving each one.
 /// `one` does a single run in the folder it is given, for the batch it names,
@@ -72,12 +78,18 @@ pub fn run_many(
     }
     let mut interrupted = false;
     let mut out_of_budget = false;
+    let mut broken = false;
+    let mut infra_errors = 0;
     let mut spent_usd = 0.0;
     loop {
         let next = (0..folders.len())
             .filter(|&index| results[index].len() < trials)
             .min_by_key(|&index| results[index].len());
         let Some(index) = next else { break };
+        if infra_errors == MAX_INFRA_ERRORS {
+            broken = true;
+            break;
+        }
         if limit.is_some_and(|limit| spent_usd >= limit.max_usd) {
             out_of_budget = true;
             break;
@@ -88,9 +100,13 @@ pub fn run_many(
             _ => println!("{}: run {number} of {trials}", folders[index].display()),
         }
         let path = claim_next(folders[index])?;
-        match one(index, &path)? {
+        let result = one(index, &path).inspect_err(|_| {
+            // Only removes it when the run left nothing in it.
+            let _ = std::fs::remove_dir(&path);
+        })?;
+        match result {
             None => {
-                // Only our own empty-ish folder, made a moment ago.
+                // Only our own folder, made a moment ago.
                 let _ = std::fs::remove_dir_all(&path);
                 interrupted = true;
                 break;
@@ -99,8 +115,15 @@ pub fn run_many(
                 let saved = results::save(&result, &path)?;
                 println!("{}: result in {}", result.task_id, saved.display());
                 if let Some(limit) = limit {
-                    spent_usd += result.cost_usd.unwrap_or(limit.unknown_run_usd);
+                    // Without a trace the agent never started, so it cost nothing.
+                    let started = result.trace_path.is_some();
+                    let unknown = if started { limit.unknown_run_usd } else { 0.0 };
+                    spent_usd += result.cost_usd.unwrap_or(unknown);
                 }
+                infra_errors = match result.outcome {
+                    Outcome::InfraError { .. } => infra_errors + 1,
+                    _ => 0,
+                };
                 results[index].push(result);
                 check_can_pool(&results[index]).with_context(|| {
                     format!(
@@ -116,6 +139,7 @@ pub fn run_many(
         already_saved,
         interrupted,
         out_of_budget,
+        broken,
         spent_usd,
     })
 }
@@ -185,7 +209,7 @@ fn claim_next(folder: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use bluff_core::{AgentInfo, Outcome, SCHEMA_VERSION};
+    use bluff_core::{AgentInfo, SCHEMA_VERSION};
     use tempfile::TempDir;
 
     use super::*;
@@ -237,7 +261,7 @@ mod tests {
             protected_changes: Vec::new(),
             duration_secs: 1.0,
             cost_usd,
-            trace_path: None,
+            trace_path: Some("trace.jsonl".into()),
         }
     }
 
@@ -299,6 +323,37 @@ mod tests {
         let report = run(&folder, 9, None, costly(Some(5.0))).unwrap();
         assert_eq!(report.results.len(), 9);
         assert!(!report.out_of_budget);
+    }
+
+    #[test]
+    fn a_broken_setup_stops_the_batch_and_costs_nothing() {
+        let dir = TempDir::new().unwrap();
+        let folder = dir.path().join("batch");
+        let limit = Limit {
+            max_usd: 1.0,
+            unknown_run_usd: 1.0,
+        };
+        let infra = || {
+            let mut result = result("1");
+            result.outcome = Outcome::InfraError {
+                reason: "not logged in".into(),
+            };
+            result.trace_path = None;
+            Ok(Some(result))
+        };
+        // A good run in between starts the count again.
+        let mut script = vec![infra(), infra(), finished("1")].into_iter();
+        let report = run_many(&[&folder], 3, None, |_, _| script.next().unwrap()).unwrap();
+        assert!(!report.broken);
+        let report = run_many(&[&folder], 99, Some(limit), |_, _| infra()).unwrap();
+        assert!(report.broken && !report.out_of_budget);
+        assert_eq!(report.results[0].len(), 3 + MAX_INFRA_ERRORS);
+        assert_eq!(report.spent_usd, 0.0);
+
+        // A command that cannot go on leaves no empty run behind.
+        let before = run_numbers(&folder).unwrap();
+        run_many(&[&folder], 99, None, |_, _| anyhow::bail!("busy")).unwrap_err();
+        assert_eq!(run_numbers(&folder).unwrap(), before);
     }
 
     #[test]

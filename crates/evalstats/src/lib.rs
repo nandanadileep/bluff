@@ -118,7 +118,7 @@ fn wilson(passes: u64, trials: u64, z: f64) -> (f64, f64, f64) {
     let scale = 1.0 + z2 / n;
     let center = (rate + z2 / (2.0 * n)) / scale;
     let half = z * (rate * (1.0 - rate) / n + z2 / (4.0 * n * n)).sqrt() / scale;
-    ((rate), (center - half).max(0.0), (center + half).min(1.0))
+    (rate, (center - half).max(0.0), (center + half).min(1.0))
 }
 
 /// Fisher's exact test, two-sided. With the total passes fixed, the passes of

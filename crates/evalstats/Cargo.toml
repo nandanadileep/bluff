@@ -2,6 +2,10 @@
 name = "evalstats"
 version = "0.1.0"
 edition = "2024"
+description = "Statistics for repeated pass/fail runs over tasks: intervals, paired comparisons and power"
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [lints]
 workspace = true

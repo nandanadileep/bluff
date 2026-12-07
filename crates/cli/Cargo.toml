@@ -2,6 +2,10 @@
 name = "bluff"
 version = "0.1.0"
 edition = "2024"
+description = "Tells you whether a change to your coding agent's setup helped, or was luck"
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [lints]
 workspace = true

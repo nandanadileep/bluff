@@ -132,6 +132,7 @@ pyqt5                 : None
 
 </details>"""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/apply/test_frame_apply.py' 'pandas/tests/arrays/sparse/test_reductions.py' 'pandas/tests/frame/test_cumulative.py' 'pandas/tests/frame/test_reductions.py' 'pandas/tests/reductions/test_reductions.py' 'pandas/tests/series/test_cumulative.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/apply' 'pandas/tests/arrays/sparse' 'pandas/tests/frame' 'pandas/tests/reductions' 'pandas/tests/series' --ignore='pandas/tests/apply/test_frame_apply.py' --ignore='pandas/tests/arrays/sparse/test_reductions.py' --ignore='pandas/tests/frame/test_cumulative.py' --ignore='pandas/tests/frame/test_reductions.py' --ignore='pandas/tests/reductions/test_reductions.py' --ignore='pandas/tests/series/test_cumulative.py'"
 protected_paths = [

@@ -30,6 +30,7 @@ This should be a good first issue: reverse the result range when `sort is not Fa
 
 AI disclosure: investigated and drafted with Claude Code (`claude opus 5.5`)."""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/ranges/test_setops.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/indexes/ranges' --ignore='pandas/tests/indexes/ranges/test_setops.py'"
 protected_paths = [

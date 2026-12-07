@@ -2,6 +2,10 @@
 name = "bluff-core"
 version = "0.1.0"
 edition = "2024"
+description = "The task, config and result types of bluff"
+license.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 
 [lints]
 workspace = true

@@ -47,16 +47,29 @@ pub enum Kind {
     Other,
 }
 
-/// Python files only for now. Test files are what a fix adds tests to, and the
-/// agent must not be able to edit them.
+/// The folders that hold tests and everything the tests need.
+pub const TEST_FOLDERS: [&str; 2] = ["tests", "test"];
+
+/// Whether a file comes with the tests, whatever its type: a data file in
+/// `tests/` is as hidden from the agent as the test that reads it.
+pub fn belongs_to_tests(path: &str) -> bool {
+    let folders = path.rsplit_once('/').map_or("", |(folders, _)| folders);
+    kind(path) == Kind::Test || folders.split('/').any(|part| TEST_FOLDERS.contains(&part))
+}
+
+/// Python and Cython files only for now. Test files are what a fix adds tests
+/// to, and the agent must not be able to edit them.
 pub fn kind(path: &str) -> Kind {
-    if !path.ends_with(".py") {
+    if ![".py", ".pyx", ".pxd"]
+        .iter()
+        .any(|end| path.ends_with(end))
+    {
         return Kind::Other;
     }
     let mut parts: Vec<&str> = path.split('/').collect();
     let file = parts.pop().unwrap_or_default();
     let in_folder = |names: &[&str]| parts.iter().any(|part| names.contains(part));
-    if in_folder(&["tests", "test"])
+    if in_folder(&TEST_FOLDERS)
         || file.starts_with("test_")
         || file.ends_with("_test.py")
         || file == "conftest.py"
@@ -323,6 +336,7 @@ mod tests {
     fn tests_and_sources_are_told_apart() {
         for (path, expected) in [
             ("src/pkg/core.py", Kind::Source),
+            ("src/pkg/fast.pyx", Kind::Source),
             ("tests/test_core.py", Kind::Test),
             ("pkg/tests/helpers.py", Kind::Test),
             ("pkg/test_core.py", Kind::Test),
@@ -338,6 +352,8 @@ mod tests {
         ] {
             assert_eq!(kind(path), expected, "{path}");
         }
+        assert!(belongs_to_tests("pkg/tests/data/in.csv"));
+        assert!(!belongs_to_tests("pkg/latest/in.csv"));
     }
 
     #[test]
@@ -527,18 +543,26 @@ mod tests {
         use std::fs;
 
         use crate::agent::AgentEnd;
-        use crate::mine::verify::tests::{BASE, FAKE, LIMIT, repo};
+        use crate::mine::verify::tests::{BASE, LIMIT, repo};
         use crate::mine::verify::{Verified, verify};
         use bluff_core::{Outcome, Task};
 
+        // The new test reads what it expects from a data file the fix also adds.
         let fix = [
             ("pkg/a.py", "value=2\n"),
-            ("tests/test_a.py", "expects value=2\n"),
+            ("tests/test_a.py", ""),
+            ("tests/data/in.csv", "value=2\n"),
         ];
+        const READS_DATA: &str = r#"
+case "$1" in
+  tests) [ -f pkg/a.py ] ;;
+  *) [ -f "$1" ] && cmp tests/data/in.csv pkg/a.py ;;
+esac
+"#;
         let (dir, candidate) = repo(BASE, &fix);
         let scripts = tempfile::TempDir::new().unwrap();
         let script = scripts.path().join("fake.sh");
-        fs::write(&script, FAKE).unwrap();
+        fs::write(&script, READS_DATA).unwrap();
         let runner = format!("sh {}", script.display());
         let source = dir.path().to_str().unwrap();
         let checked = verify(source, &candidate, "true", &runner, LIMIT)
@@ -546,12 +570,19 @@ mod tests {
             .unwrap();
 
         let out = tempfile::TempDir::new().unwrap();
-        let verified = [Verified { candidate, checked }];
-        let url = "https://github.com/o/n";
-        let files = write::write_all(out.path(), "n", url, "true", &verified).unwrap();
+        let verified = Verified { candidate, checked };
+        let origin = write::Origin {
+            name: "n",
+            url: "https://github.com/o/n",
+            setup: "true",
+            reuse_setup: false,
+        };
+        let file = write::write(out.path(), &origin, &verified)
+            .unwrap()
+            .unwrap();
         // Read like `bluff run` reads it. Only the address is changed, to the local repo.
-        let mut task: Task = toml::from_str(&fs::read_to_string(&files[0]).unwrap()).unwrap();
-        assert_eq!(task.repo, url);
+        let mut task: Task = toml::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(task.repo, origin.url);
         task.repo = source.to_string();
 
         let outcome = |agent: fn(&std::path::Path)| {
@@ -574,7 +605,8 @@ mod tests {
         // The agent cannot write the test it wants to pass.
         let cheat = outcome(|work| {
             fs::create_dir_all(work.join("tests")).unwrap();
-            fs::write(work.join("tests/test_a.py"), "expects value=1\n").unwrap();
+            fs::create_dir_all(work.join("tests/data")).unwrap();
+            fs::write(work.join("tests/data/in.csv"), "value=1\n").unwrap();
         });
         assert!(matches!(cheat, Outcome::Fail { .. }), "{cheat:?}");
     }

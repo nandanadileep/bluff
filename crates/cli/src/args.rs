@@ -2,23 +2,24 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 
-const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--model NAME] [--trials N] \
+pub const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--model NAME] [--trials N] \
                      [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff compare <task.toml> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff study <study.toml>\n       \
                      bluff report <study.toml>\n       \
                      bluff mine <repo> [--scan N] [--setup CMD] [--pytest CMD] [--max-tasks N] [--out DIR]\n       \
-                     [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N]\n       \
+                     [--only BUG,REGR] [--max-issue-chars N] [--command-limit-secs N] [--reuse-setup]\n       \
                      bluff summary <batch-folder>\n       \
                      bluff trace <run-folder | batch-folder | trace.jsonl>\n       \
                      bluff retrieval <task.toml> <run-folder | batch-folder>\n       \
                      bluff why <task.toml> <run-folder | batch-folder>\n       \
-                     bluff power --sd POINTS (--effect POINTS | --tasks N) [--alpha A] [--power P]";
+                     bluff power --sd POINTS [--effect POINTS] [--tasks N] [--alpha A] [--power P]";
 
 /// What the user asked `bluff` to do.
 #[derive(Debug, PartialEq)]
 pub enum Command {
+    Help,
     Run(Args),
     /// Run one task under two configs, taking turns, and compare them.
     Compare(CompareArgs),
@@ -67,6 +68,9 @@ pub struct MineArgs {
     /// How long one setup or test command may run while verifying. A big repo
     /// can take longer than the default to build.
     pub command_limit_secs: Option<u64>,
+    /// Whether the tasks keep one build for all their runs. Only right when the
+    /// setup command changes nothing outside the checkout.
+    pub reuse_setup: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -99,52 +103,36 @@ pub struct Args {
 }
 
 pub fn parse(args: &[String]) -> Result<Command> {
-    if args.first().map(String::as_str) == Some("summary") {
-        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
-        return Ok(Command::Summary(args[1].clone().into()));
-    }
-    if args.first().map(String::as_str) == Some("study") {
-        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
-        return Ok(Command::Study(args[1].clone().into()));
-    }
-    if args.first().map(String::as_str) == Some("report") {
-        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
-        return Ok(Command::Report(args[1].clone().into()));
-    }
-    if args.first().map(String::as_str) == Some("trace") {
-        ensure!(args.len() == 2 && !args[1].starts_with("--"), "{USAGE}");
-        return Ok(Command::Trace(args[1].clone().into()));
-    }
-    if args.first().map(String::as_str) == Some("retrieval") {
-        ensure!(
-            args.len() == 3 && args[1..].iter().all(|word| !word.starts_with("--")),
-            "{USAGE}"
-        );
-        return Ok(Command::Retrieval {
-            task: args[1].clone().into(),
-            runs: args[2].clone().into(),
-        });
-    }
-    if args.first().map(String::as_str) == Some("why") {
-        ensure!(
-            args.len() == 3 && args[1..].iter().all(|word| !word.starts_with("--")),
-            "{USAGE}"
-        );
-        return Ok(Command::Why {
-            task: args[1].clone().into(),
-            runs: args[2].clone().into(),
-        });
-    }
-    if args.first().map(String::as_str) == Some("power") {
-        return crate::power::parse(args).map(Command::Power);
-    }
-    if args.first().map(String::as_str) == Some("mine") {
-        return parse_mine(args).map(Command::Mine);
-    }
-    if args.first().map(String::as_str) == Some("compare") {
-        return parse_compare(args).map(Command::Compare);
-    }
-    parse_run(args).map(Command::Run)
+    let paths =
+        |count: usize| args.len() == count + 1 && args[1..].iter().all(|w| !w.starts_with("--"));
+    // The commands that take only paths.
+    let one = || -> Result<PathBuf> {
+        ensure!(paths(1), "{USAGE}");
+        Ok(args[1].clone().into())
+    };
+    let two = || -> Result<(PathBuf, PathBuf)> {
+        ensure!(paths(2), "{USAGE}");
+        Ok((args[1].clone().into(), args[2].clone().into()))
+    };
+    Ok(match args.first().map(String::as_str) {
+        None | Some("help" | "--help" | "-h") => Command::Help,
+        Some("summary") => Command::Summary(one()?),
+        Some("study") => Command::Study(one()?),
+        Some("report") => Command::Report(one()?),
+        Some("trace") => Command::Trace(one()?),
+        Some("retrieval") => {
+            let (task, runs) = two()?;
+            Command::Retrieval { task, runs }
+        }
+        Some("why") => {
+            let (task, runs) = two()?;
+            Command::Why { task, runs }
+        }
+        Some("power") => Command::Power(crate::power::parse(args)?),
+        Some("mine") => Command::Mine(parse_mine(args)?),
+        Some("compare") => Command::Compare(parse_compare(args)?),
+        _ => Command::Run(parse_run(args)?),
+    })
 }
 
 fn parse_mine(args: &[String]) -> Result<MineArgs> {
@@ -153,8 +141,14 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
     };
     let (mut scan, mut setup, mut pytest, mut max_tasks, mut out) = (None, None, None, None, None);
     let (mut only, mut max_issue_chars, mut command_limit_secs) = (None, None, None);
+    let mut reuse_setup = false;
     let mut rest = args[2..].iter();
     while let Some(flag) = rest.next() {
+        // The only option without a value.
+        if flag == "--reuse-setup" {
+            reuse_setup = true;
+            continue;
+        }
         let value = rest
             .next()
             .with_context(|| format!("{flag} needs a value, {USAGE}"))?;
@@ -222,8 +216,9 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
             || (pytest.is_none()
                 && max_tasks.is_none()
                 && out.is_none()
-                && command_limit_secs.is_none()),
-        "--pytest, --max-tasks, --out and --command-limit-secs only apply when --setup is given, since nothing is verified without it"
+                && command_limit_secs.is_none()
+                && !reuse_setup),
+        "--pytest, --max-tasks, --out, --command-limit-secs and --reuse-setup only apply when --setup is given, since nothing is verified without it"
     );
     Ok(MineArgs {
         repo: repo.clone(),
@@ -235,6 +230,7 @@ fn parse_mine(args: &[String]) -> Result<MineArgs> {
         only,
         max_issue_chars: max_issue_chars.unwrap_or(8000),
         command_limit_secs,
+        reuse_setup,
     })
 }
 
@@ -378,6 +374,7 @@ mod tests {
             only: None,
             max_issue_chars: 8000,
             command_limit_secs: None,
+            reuse_setup: false,
         };
         assert_eq!(mine, Command::Mine(expected));
         let only = parse_line("mine r --only bug,REGR --max-issue-chars 500").unwrap();
@@ -386,11 +383,12 @@ mod tests {
         };
         assert_eq!(only.only, Some(vec!["BUG".to_string(), "REGR".to_string()]));
         assert_eq!(only.max_issue_chars, 500);
-        let slow = parse_line("mine r --setup a --command-limit-secs 1800").unwrap();
+        let slow = parse_line("mine r --setup a --reuse-setup --command-limit-secs 1800").unwrap();
         let Command::Mine(slow) = slow else {
             panic!("not mine")
         };
         assert_eq!(slow.command_limit_secs, Some(1800));
+        assert!(slow.reuse_setup);
         let verifying = parse_line("mine r --setup pip-install --pytest x --max-tasks 4").unwrap();
         let Command::Mine(verifying) = verifying else {
             panic!("not mine")
@@ -428,7 +426,6 @@ mod tests {
     #[test]
     fn refuses_anything_it_does_not_understand() {
         for line in [
-            "",
             "run",
             "go t.toml",
             "run --trials 3",
@@ -460,6 +457,7 @@ mod tests {
             "mine r --max-tasks 3",
             "mine r --pytest x",
             "mine r --out d",
+            "mine r --reuse-setup",
             "mine r --only",
             "mine r --only BUG,,REGR",
             "mine r --only B1G",
@@ -472,11 +470,6 @@ mod tests {
             "mine r --setup a --setup b",
             "summary",
             "power",
-            "--sd",
-            "--effect",
-            "--tasks",
-            "--alpha",
-            "--power",
             "summary a b",
             "summary --trials",
         ] {
@@ -499,6 +492,13 @@ mod properties {
                 "compare",
                 "mine",
                 "summary",
+                "power",
+                "--sd",
+                "--effect",
+                "--tasks",
+                "--alpha",
+                "--power",
+                "--reuse-setup",
                 "--config",
                 "--model",
                 "--trials",

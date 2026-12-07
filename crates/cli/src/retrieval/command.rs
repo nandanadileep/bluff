@@ -4,20 +4,13 @@
 use std::path::Path;
 use std::process::ExitCode;
 
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 use super::{Retrieval, measure};
 use crate::{load, runs};
 
 pub fn show(task: &Path, runs: &Path) -> Result<ExitCode> {
-    let task = load::tasks(task, false)?.remove(0);
-    if task.fix_files.is_empty() {
-        bail!(
-            "task {} has no fix_files: it was written before they were recorded, \
-             and a task written by hand has to list them",
-            task.id
-        );
-    }
+    let task = load::task_with_fix_files(task)?;
     let mut measured = Vec::new();
     for run in runs::load(runs)? {
         let found = measure(&task.fix_files, &run.trace, run.patch.as_deref());
@@ -53,6 +46,9 @@ fn one_line(name: &str, passed: Option<bool>, found: &Retrieval) -> String {
     if !found.other_edits.is_empty() {
         line += &format!(", also edited {} other files", found.other_edits.len());
     }
+    if !found.looks_known {
+        line += ", its log shows no tool calls, so what it looked at is unknown";
+    }
     line
 }
 
@@ -60,7 +56,7 @@ fn totals(measured: &[(Option<bool>, Retrieval)]) -> String {
     let mean = |group: Option<bool>| {
         let recalls: Vec<f64> = measured
             .iter()
-            .filter(|(passed, _)| *passed == group)
+            .filter(|(passed, found)| *passed == group && found.looks_known)
             .map(|(_, found)| found.recall())
             .collect();
         if recalls.is_empty() {
@@ -89,6 +85,7 @@ mod tests {
             edited: names(edited, "e"),
             other_edits: names(other, "o"),
             from_patch: true,
+            looks_known: true,
         }
     }
 
@@ -106,7 +103,11 @@ mod tests {
 
     #[test]
     fn totals_split_passed_from_failed_runs() {
+        // Nothing is known about what it looked at, which is not the same as 0%.
+        let mut unknown = found(0, 2, 0, 0);
+        unknown.looks_known = false;
         let runs = [
+            (Some(false), unknown),
             (Some(true), found(2, 0, 2, 0)),
             (Some(false), found(0, 2, 0, 0)),
             (Some(false), found(1, 1, 1, 0)),

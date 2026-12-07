@@ -49,6 +49,7 @@ dtype: int64
 123456789012345680
 ```"""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/indexing/test_setitem.py' 'pandas/tests/series/indexing/test_where.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/series/indexing' --ignore='pandas/tests/series/indexing/test_setitem.py' --ignore='pandas/tests/series/indexing/test_where.py'"
 protected_paths = [

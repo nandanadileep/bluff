@@ -15,6 +15,7 @@ It doesn't matter what value is used for missing values, as long as it's distinc
 
 We can't quite use `factorize(arr)[0]` since it doesn't have the ordering requirement."""
 setup_command = "uv venv -q --python 3.12 .venv && uv pip install -q --python .venv/bin/python meson-python meson ninja cython 'numpy>=2' 'versioneer[toml]' wheel pytest hypothesis && uv pip install -q --python .venv/bin/python --no-build-isolation -e ."
+reuse_setup = true
 fail_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape/test_cut.py'"
 pass_to_pass = ".venv/bin/python -m pytest -q -p no:cacheprovider 'pandas/tests/reshape' --ignore='pandas/tests/reshape/test_cut.py'"
 protected_paths = [

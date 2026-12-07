@@ -8,7 +8,7 @@ mod command;
 
 pub use command::show;
 
-use evalstats::pilot_sd;
+use evalstats::{mean, pilot_sd};
 
 use crate::failure::{Why, totals};
 use crate::power::{PowerArgs, render as render_power};
@@ -27,9 +27,21 @@ pub struct Findings {
     pub reasons: [(String, Vec<Why>); 2],
     /// Things the report could not do, and why.
     pub notes: Vec<String>,
-    /// For each task, (passed, counted) under the first and the second config.
-    pub first_counts: Vec<(u64, u64)>,
-    pub second_counts: Vec<(u64, u64)>,
+    /// From `both_counted`.
+    pub first_counts: Vec<Counts>,
+    pub second_counts: Vec<Counts>,
+}
+
+/// The (passed, counted) of a task under one config.
+type Counts = (u64, u64);
+
+/// The counts under each config, of the tasks with counted runs under both. A
+/// task missing on one side is dropped from both, so entry `i` of the two lists
+/// is always the same task.
+pub fn both_counted(tasks: impl Iterator<Item = (Counts, Counts)>) -> (Vec<Counts>, Vec<Counts>) {
+    tasks
+        .filter(|(first, second)| first.1 > 0 && second.1 > 0)
+        .unzip()
 }
 
 pub fn render(findings: &Findings) -> String {
@@ -53,27 +65,21 @@ pub fn render(findings: &Findings) -> String {
 }
 
 /// The second config's mean pass rate over tasks minus the first's, as a
-/// fraction. `None` without a task that has counted runs.
-pub fn observed_difference(first: &[(u64, u64)], second: &[(u64, u64)]) -> Option<f64> {
-    let rates = |counts: &[(u64, u64)]| -> Vec<f64> {
-        counts
-            .iter()
-            .filter(|&&(_, counted)| counted > 0)
-            .map(|&(passed, counted)| passed as f64 / counted as f64)
-            .collect()
-    };
-    let (first, second) = (rates(first), rates(second));
-    if first.is_empty() || first.len() != second.len() {
-        return None;
-    }
-    let mean = |rates: &[f64]| rates.iter().sum::<f64>() / rates.len() as f64;
-    Some(mean(&second) - mean(&first))
+/// fraction. The lists come from `both_counted`. `None` without any task.
+fn observed_difference(first: &[(u64, u64)], second: &[(u64, u64)]) -> Option<f64> {
+    let rate = |&(passed, counted): &(u64, u64)| passed as f64 / counted as f64;
+    let differences: Vec<f64> = first
+        .iter()
+        .zip(second)
+        .map(|(a, b)| rate(b) - rate(a))
+        .collect();
+    mean(&differences)
 }
 
 /// How many tasks the study had, the smallest gap it could find with them, and
 /// how many tasks the gap it did see would have needed. The spread between
 /// tasks comes from the study's own runs, so it is a pilot's estimate too.
-pub fn power_section(first: &[(u64, u64)], second: &[(u64, u64)]) -> String {
+fn power_section(first: &[(u64, u64)], second: &[(u64, u64)]) -> String {
     // A spread of 0 is every task changing by the same amount: there is
     // nothing to size a study from, and the formulas would print NaN.
     let (Some(sd), Some(difference)) = (
@@ -93,7 +99,8 @@ pub fn power_section(first: &[(u64, u64)], second: &[(u64, u64)]) -> String {
         power: POWER,
     });
     let seen = difference.abs();
-    if seen == 0.0 {
+    // Adding up thirds leaves a rounding error where the gap is really 0.
+    if seen < 1e-9 {
         text +=
             "the two configs did not differ on average, so there is no gap to size a study for\n";
     } else {
@@ -122,9 +129,15 @@ mod tests {
         let first = [(2, 2), (1, 2)];
         let second = [(1, 2), (0, 2)];
         assert_eq!(observed_difference(&first, &second), Some(-0.5));
-        // A task with no counted run under a config is not a task of the comparison.
-        assert_eq!(observed_difference(&[(0, 0)], &[(0, 0)]), None);
-        assert_eq!(observed_difference(&[(1, 1)], &[]), None);
+    }
+
+    #[test]
+    fn a_task_missing_under_one_config_does_not_shift_the_others() {
+        // Task 1 broke under the second config and task 3 under the first, so
+        // each config has two tasks left, but only task 2 has both.
+        let tasks = [((3, 3), (0, 0)), ((2, 3), (1, 3)), ((0, 0), (3, 3))];
+        let counts = both_counted(tasks.into_iter());
+        assert_eq!(counts, (vec![(2, 3)], vec![(1, 3)]));
     }
 
     #[test]
@@ -142,10 +155,10 @@ mod tests {
 
     #[test]
     fn no_gap_means_no_study_size() {
-        let same: Vec<(u64, u64)> = (0..6).map(|i| (i % 3, 2)).collect();
-        let mut other = same.clone();
-        // Swap two tasks' results so there is spread but the means agree.
-        other.swap(0, 1);
+        // The same rates on other tasks: there is spread, but the means agree.
+        // In thirds, whose sum is off by a rounding error.
+        let same = [(1, 3), (2, 3), (3, 3), (0, 3), (1, 3)];
+        let other = [(2, 3), (3, 3), (0, 3), (1, 3), (1, 3)];
         let text = power_section(&same, &other);
         assert!(text.contains("did not differ on average"), "{text}");
     }

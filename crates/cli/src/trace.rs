@@ -13,7 +13,7 @@ mod command_code;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use command::{find, show};
+pub use command::{find, show, text_of};
 use serde_json::Value;
 
 /// Longest final message kept, in characters.
@@ -28,6 +28,8 @@ const COMMAND_CHARS: usize = 2000;
 pub enum Format {
     ClaudeCode,
     CommandCode,
+    /// Another agent's, or cut off before anything could be read.
+    Unknown,
 }
 
 /// What a tool call did, whatever the agent calls it.
@@ -107,6 +109,11 @@ pub struct TraceSummary {
 }
 
 impl TraceSummary {
+    /// For a trace in an unknown format: nothing is known about the run.
+    pub fn unknown() -> Self {
+        TraceSummary::new(Format::Unknown)
+    }
+
     fn new(format: Format) -> Self {
         TraceSummary {
             format,
@@ -161,6 +168,7 @@ pub fn summarize(text: &str) -> Option<TraceSummary> {
     match sniff(text)? {
         Format::ClaudeCode => Some(claude::summarize(text)),
         Format::CommandCode => Some(command_code::summarize(text)),
+        Format::Unknown => None,
     }
 }
 
@@ -183,8 +191,12 @@ fn sniff(text: &str) -> Option<Format> {
 }
 
 /// A path as the agent saw it is inside a folder named `bluff-XXXX`, which
-/// differs every run. This is the path inside it, so runs can be compared.
+/// differs every run, or inside `/work` in a container. This is the path inside
+/// it, so runs can be compared.
 fn in_checkout(path: &str) -> String {
+    if let Some(inside) = path.strip_prefix("/work/") {
+        return inside.to_string();
+    }
     if let Some(start) = path.find("/bluff-") {
         let rest = &path[start + 1..];
         if let Some(slash) = rest.find('/') {
@@ -239,6 +251,7 @@ pub fn render(summary: &TraceSummary) -> String {
         match summary.format {
             Format::ClaudeCode => "Claude Code",
             Format::CommandCode => "Command Code",
+            Format::Unknown => "unknown",
         },
         match &summary.end {
             End::Completed => "completed".to_string(),
