@@ -106,9 +106,10 @@ pub fn render(args: &PowerArgs) -> String {
         (Some(effect), None) => match tasks_needed(effect, sd, alpha, power) {
             Some(needed) => {
                 lines.push(format!(
-                    "to find a difference of {} with probability {:.0}%: {needed} tasks",
+                    "to find a difference of {} with probability {:.0}%: {needed} task{}",
                     points(effect),
-                    100.0 * power
+                    100.0 * power,
+                    if needed == 1 { "" } else { "s" }
                 ));
                 if needed < FEWEST_TASKS {
                     lines.push(format!(

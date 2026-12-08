@@ -44,8 +44,9 @@ impl Review {
 
     pub fn describe(&self) -> String {
         format!(
-            "the fix adds {} test functions ({} test lines changed) for {} source lines{}",
+            "the fix adds {} test function{} ({} test lines changed) for {} source lines{}",
             self.test_functions,
+            if self.test_functions == 1 { "" } else { "s" },
             self.test_lines,
             self.source_lines,
             if self.many_tests() {
@@ -79,7 +80,7 @@ pub enum Dropped {
     SetupFailed(String),
     NoTestFiles,
     /// The tests fail even with the fix, so they cannot show a fix. Holds the
-    /// last line they printed: a test runner that is not installed looks the same.
+    /// line that best says why: a test runner that is not installed looks the same.
     FixDoesNotPass(String),
     /// The tests pass without the fix, so there is nothing to solve.
     TestsAlreadyPass,
@@ -114,7 +115,7 @@ impl Dropped {
 #[derive(Debug, PartialEq)]
 enum Steady {
     Passes,
-    /// With the last line the command printed.
+    /// With the line of its output that best says why.
     Fails(String),
     Flaky,
     TimedOut,
@@ -122,20 +123,20 @@ enum Steady {
 
 fn repeat(command: &str, dir: &Path, limit: Duration) -> Result<Steady> {
     let (mut passes, mut fails) = (0, 0);
-    let mut last_line = String::new();
+    let mut why = String::new();
     for _ in 0..RUNS {
         match shell::test_logged(TestGroup::FailToPass, command, dir, limit)? {
             (Outcome::Pass, _) => passes += 1,
             (Outcome::Fail { .. }, output) => {
                 fails += 1;
-                last_line = output.lines().last().unwrap_or("no output").to_string();
+                why = telling_line(&output);
             }
             _ => return Ok(Steady::TimedOut),
         }
     }
     Ok(match (passes, fails) {
         (_, 0) => Steady::Passes,
-        (0, _) => Steady::Fails(last_line),
+        (0, _) => Steady::Fails(why),
         _ => Steady::Flaky,
     })
 }
@@ -173,6 +174,18 @@ fn set_up(checkout: &Checkout, setup: &str, limit: Duration) -> Result<Option<Dr
         Err(_) if shell::interrupted() => bail!("interrupted"),
         Err(error) => Ok(Some(Dropped::SetupFailed(format!("{error:#}")))),
     }
+}
+
+/// pytest marks the line that explains an error with `E `. Its last line is only
+/// a count such as `1 error in 0.08s`, kept for output from anything else.
+fn telling_line(output: &str) -> String {
+    output
+        .lines()
+        .find_map(|line| line.strip_prefix("E "))
+        .or_else(|| output.lines().last())
+        .unwrap_or("no output")
+        .trim()
+        .to_string()
 }
 
 /// Copies the file `path` from one checkout to the other.
@@ -469,6 +482,13 @@ done
         ("pkg/a.py", "value=1\n"),
         ("tests/test_old.py", "expects value=1\n"),
     ];
+
+    #[test]
+    fn a_drop_reason_shows_the_error_and_not_only_the_count() {
+        let pytest = "def x():\nE   ImportError: no module\n1 error in 0.08s";
+        assert_eq!(telling_line(pytest), "ImportError: no module");
+        assert_eq!(telling_line("make: nothing"), "make: nothing");
+    }
 
     #[test]
     fn a_fix_whose_tests_fail_before_and_pass_after_is_verified() {

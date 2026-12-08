@@ -54,7 +54,11 @@ bluff mine OWNER/REPO --scan 1000 --max-tasks 10 \
 
 `--setup` is whatever installs the repo in a fresh checkout, so change it to suit yours. `--reuse-setup` builds each task's environment once and copies it for every run. Use it only when setup installs everything inside the checkout, as a `.venv` does.
 
+Verifying takes a while: 10 tasks from [click](https://github.com/pallets/click), a small library, took more than 10 minutes. Slower tests take longer.
+
 A candidate is kept only if the fix's tests fail before the fix and pass after it, three times out of three, and the real fix passes when graded like an agent's work.
+
+**If most candidates are dropped**, the setup command probably does not suit older commits. The reason printed with each one says what went wrong. A common cause is a newer test runner refusing old test files. On click, `'pytest<9'` in place of `pytest` in `--setup` rescued a commit that the newest version could not load.
 
 **Read the task files in `tasks-mined/` before you pay for runs.** Delete a task whose tests check something the issue never asked for. The ones marked `READ IT` are the likeliest.
 
@@ -95,7 +99,7 @@ bluff run tasks-mined/SOME-TASK.toml --config plain.toml
 
 ### 4. Read the result
 
-The comparison ends with a line that starts with `reading:`.
+Look for the line that starts with `reading:`. It is missing when there is nothing to compare, for example when every task changed by the same amount, and bluff says why.
 
 | It says | It means |
 |---|---|
@@ -183,12 +187,18 @@ bluff cannot see what a custom agent spends, and cannot stop it. Each of its run
 
 | What runs | Where |
 |---|---|
-| Claude Code's shell commands | Claude Code's own sandbox: no network, and they can write only to the task's folder. They can still read other files on your machine. |
+| Claude Code's shell commands | Claude Code's own sandbox: no network, and they can write only to the task's folder. They can still read other files on your machine. The repo's own Claude Code settings are loaded, and hooks in them run outside the sandbox. |
 | A custom agent with a `container` | Docker. It sees the task's folder and the variables you list. It has network access. |
 | A custom agent without one | **Your machine, with your files, environment and network** |
 | Setup and tests, in mining and in grading | **Your machine.** Grading runs code the agent wrote. |
 
 If that is too much, run bluff itself in a virtual machine.
+
+## Where things are kept
+
+- Task files: `tasks-mined/`, or the folder you give to `--out`.
+- Results: `results/`, in the folder you run bluff from.
+- Built environments (with `--reuse-setup`): `~/.cache/bluff`, or `$XDG_CACHE_HOME/bluff`. They can get large. Delete the folder to free the space or to build again.
 
 ## The statistics
 

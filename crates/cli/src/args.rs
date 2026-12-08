@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 
 pub const USAGE: &str = "usage: bluff run <task.toml> [--config config.toml] [--model NAME] [--trials N] \
                      [--max-usd DOLLARS] [--command-limit-secs N]\n       \
-                     bluff compare <task.toml> <first-config.toml> <second-config.toml> \
+                     bluff compare <task.toml | folder> <first-config.toml> <second-config.toml> \
                      --trials N [--max-usd DOLLARS] [--command-limit-secs N]\n       \
                      bluff study <study.toml>\n       \
                      bluff report <study.toml>\n       \
